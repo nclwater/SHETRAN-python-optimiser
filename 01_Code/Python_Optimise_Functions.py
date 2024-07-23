@@ -1,0 +1,405 @@
+
+# --- Import Packages ---
+import os
+import numpy as np
+from datetime import datetime
+from datetime import timedelta
+import shutil
+import hydroeval as he  # pip install hydroeval from inside a conda prompt
+import pandas as pd
+import h5py
+import subprocess
+from subprocess import Popen, PIPE, STDOUT
+
+# --- Define Functions ---
+
+# --- LOAD FILES ---
+def load_recorded_flow(flow_path):
+    flow = pd.read_csv(flow_path, parse_dates=[0], skiprows=1, sep="\t", dayfirst=True, header=None)
+    # Set the column names:
+    flow.columns = ['Date', 'Flow']
+    # Set the 'Date' column as the index
+    flow.set_index('Date', inplace=True)
+    flow['Flow'][flow['Flow'] < 0] = np.nan
+    return flow
+
+def load_shetran_regular_discharge(flow_path, st=None):
+    flow = pd.read_csv(flow_path, skiprows=1, header=None)
+    if st is None:
+        st = "01/01/2010"
+    flow.index = pd.date_range(start=st, periods=len(flow), freq='D')
+    flow.index.name = "Date"
+    flow.columns = ["Flow"]
+    return flow
+
+def load_shetran_h5(h5_path, element_number, h5_variable=None, start_date='01/01/2010'):
+    # This will only read outputs that are in list form (not grid).
+
+    # Open the H5 file:
+    with h5py.File(h5_path, 'r', driver='core') as hf:
+        # # Print the contents of the H5 file:
+        # for key in hf.keys():
+        #     print(key)
+        #     print(hf[key].keys())
+
+        # Automatically find the overland flow variable (this will not work if there are multiple '...ovr_flow' variables):
+        variables = hf["VARIABLES"].keys()
+        if h5_variable not in variables:
+            h5_variable = [v for v in variables if v.endswith(h5_variable[-8:])][0]
+
+        # if h5_variable is None:
+        #     variables = hf["VARIABLES"].keys()
+        #     h5_variable = [v for v in variables if v.endswith('ovr_flow')][0]
+        #     # print(hf["VARIABLES"]['  4 ovr_flow'].keys())
+        #     print(f'Possible variables are "{variables}".\n Selected "{h5_variable}" variable automatically. Check there are none similar.')
+
+        # Extract the overland flow variable:
+        h5_time = hf["VARIABLES"][h5_variable]['time'][:]
+        h5_values = hf["VARIABLES"][h5_variable]['value'][:]
+
+        # Convert time from hours into actual timestep units (so timestep of 24 will convert 24.0154hrs into 1 day
+        # h5_timestep = np.round(h5_time/timestep_hrs,0)
+
+        # Select only the element of interest:
+        if "ph_depth" in h5_variable:
+            # This grid does not contain the rivers, so the element number if too big. We need to work out the
+            # element number relative to the end of the list (rather than the start).
+            max_element_number = np.max(hf["CATCHMENT_SPREADSHEETS"]["SV4_numbering"][:])
+            inverse_element_number = max_element_number - element_number
+            python_element = h5_values.shape[0] - inverse_element_number
+            h5_flow = h5_values[python_element - 1, :]  # element_number is one higher than the python index
+
+        else:
+            h5_flows = h5_values[element_number - 1, :, :]  # element_number is one higher than the python index
+
+            # Find the main flow direction (i.e. the largest row of largest flows):
+            direction = np.argmax(abs(h5_flows.sum(
+                axis=1)))  # (The axis=1 sums each row to a single number, producing a 1D array of sums, and then, argmax finds the index of the largest sum)
+
+            # Subset to only the main flow direction: (SHETRAN flows have 4 rows (S,W,N,E - maybe in different order)
+            h5_flow = abs(h5_flows[direction, :])
+
+        # Convert the hours into a date:
+        start_date = datetime.strptime(start_date, '%d/%m/%Y').date()
+        h5_dates = [start_date + timedelta(hours=int(t)) for t in h5_time]
+
+        # Convert into dataframe:
+        df = pd.DataFrame({'date': h5_dates, 'flow': h5_flow})
+        df.set_index('date', inplace=True)
+
+        return df
+
+# --- CALCULATE OBJECTIVE FUNCTIONS ---
+def obj_functions(recorded_discharge, simulated_discharge, period: list = None):
+    #     """
+    #     Notes:
+    #     - Assumes daily flow data, can be altered within function.
+    #     - Assumes that recorded flows have dates and are regularly spaced, with no gaps.
+    #     - NAs will be skipped from the analysis. NA count will be returned.
+    #     - For some reason it makes a difference whether you join simulated to observed or observed to simulated.
+    #
+    #     period:                             The period to use (i.e. calibration/validation) as a list of dates:
+    #                                         ["YYY-MM-DD", "YYY-MM-DD"].
+    #                                         Leave blank if you want to use the whole thing.
+    #                                         Leave as single item in list if you want to use until the end of the data.
+    #     RETURNS:                            The NSE value as an array.
+    #     """
+
+    # --- Resize them to match
+    flows = recorded_discharge.merge(simulated_discharge, left_index=True, right_index=True)
+    # ^^ Merge removes the dates that don't coincide. Beware missing record data!
+
+    # Select the period for analysis (if given):
+    if period is not None:
+        if len(period) == 1:
+            flows = flows[flows.index >= period[0]]
+        if len(period) == 2:
+            flows = flows[(flows.index >= period[0]) & (flows.index <= period[1])]
+
+    # Calculate the objective function:
+    rec, sim = flows.columns
+    performance_df = {"NSE": np.round(he.evaluator(he.nse,   flows[rec], flows[sim]), 2),
+                      "RMSE": np.round(he.evaluator(he.rmse, flows[rec], flows[sim]), 2),
+                      "KGE": np.round(he.evaluator(he.kge, flows[rec], flows[sim])[0], 2),
+                      "KGE_r": np.round(he.evaluator(he.kge, flows[rec], flows[sim])[1], 2),
+                      "KGE_a": np.round(he.evaluator(he.kge, flows[rec], flows[sim])[2], 2),
+                      "KGE_B": np.round(he.evaluator(he.kge, flows[rec], flows[sim])[3], 2),
+                      "PBias": np.round(he.evaluator(he.pbias, flows[rec], flows[sim]), 2),
+                      # "Flows": flows
+                      }
+
+    return performance_df
+
+# --- EDIT INPUT AND LIBRARY FILES ---
+def copy_library_inputs(library_filepath, new_folder):
+
+    # Set a list of the names of the required files in the library file:
+    required_files = ["<DEMMeanFileName>", "<DEMminFileName>", "<MaskFileName>", "<VegMap>", "<SoilMap>", "<LakeMap>",
+                      "<PrecipMap>", "<PeMap>", "<PrecipitationTimeSeriesData>", "<EvaporationTimeSeriesData>",
+                      "<MaxTempTimeSeriesData>"]
+
+    # Load in the library file and add relevant lines to a list:
+    library_lines = []
+    with open(library_filepath, "r") as library:
+        for line in library:
+            for rf in required_files:
+                if line.startswith(rf):
+                    library_lines.append(line)
+
+    # Get the directory to copy from:
+    old_folder = os.path.dirname(library_filepath)
+
+    # Copy library file across:
+    shutil.copyfile(library_filepath, os.path.join(new_folder, library_filepath.split("/")[-1]))
+
+    # Run through the files from the library file and copy them across to the new folder:
+    for file in library_lines:
+        file_name = file.split(">")[1].split("<")[0]
+        shutil.copyfile(os.path.join(old_folder, file_name), os.path.join(new_folder, file_name))
+
+
+def edit_xml_variable(filepath, variable, value):
+    # Read file in read mode 'r'
+    with open(filepath, 'r') as file:
+        lines = file.readlines()
+
+    # Run through the contents and overwrite the relevant line with the new content, else write the existing line:
+    with open(filepath, 'w') as file:
+        for line in lines:
+            if line.startswith(f"<{variable}>"):
+                file.writelines(f"<{variable}>{value}</{variable}>\n")
+            else:
+                file.writelines(line)
+
+def set_library_date(library_path, date, start):
+    # date: str - "dd/mm/yyyy"
+    # start: True or False depending on whether you want to edit the start or the end date
+    values = date.split("/")
+    prefix = "Start" if start else "End"
+    edit_xml_variable(filepath=library_path, variable=prefix+"Day", value=values[0])
+    edit_xml_variable(filepath=library_path, variable=prefix+"Month", value=values[1])
+    edit_xml_variable(filepath=library_path, variable=prefix+"Year", value=values[2])
+
+def edit_xml_line(filepath, oldline, newline):
+    # Read file in read mode 'r'
+    with open(filepath, 'r') as file:
+        lines = file.readlines()
+
+    # Run through the contents and overwrite the relevant line with the new content, else write the existing line:
+    with open(filepath, 'w') as file:
+        for line in lines:
+            if line == oldline + "\n":
+                file.writelines(newline + "\n")
+            else:
+                file.writelines(line)
+
+def edit_VSD(filepath):
+    # Append the following lines to the VSD file:
+    with open(filepath, 'a') as file:
+        file.writelines(":VS17 - grid of types of head boundary conditions\n")
+        file.writelines("      6 00000\n")
+        file.writelines("      5 07000\n")
+        file.writelines("      4 07770\n")
+        file.writelines("      3 00770\n")
+        file.writelines("      2 00070\n")
+        file.writelines("      1 00000\n")
+        file.writelines(":VS18 - grid categories of head boundary conditions\n")
+        file.writelines("      6 00000\n")
+        file.writelines("      5 01000\n")
+        file.writelines("      4 01110\n")
+        file.writelines("      3 00110\n")
+        file.writelines("      2 00010\n")
+        file.writelines("      1 00000\n")
+
+def visualisation_plan_swap_line(old_line, new_line, file_in, file_out=None, strip_ws=True):
+    """
+    old_line & new_line  - Strings of the full lines in the visualisation plan (without white space,
+                            see strip_ws).
+    file_out             - Do not specify  if you want to overwrite.
+    strip_ws             - True/False depending on whether you want trailing white space to be matched and included
+                            in output. - Default True, so do not include white space in old line (and probably not new
+                             line, just for consistency).
+    ALSO, consider whether there are multiple matches.
+
+    TODO Make a replacement method based on line number instead of string matching.
+    """
+
+    if file_out is None:
+        file_out = file_in
+
+    with open(file_in, 'r') as vis:
+
+        replacement = ""
+        change_checker = 0
+
+        for line in vis:
+
+            if strip_ws:
+                line = line.rstrip()
+
+            changes = line.replace(old_line, new_line)
+
+            if line != changes:
+                change_checker += 1
+            replacement = replacement + changes + "\n"
+
+    with open(file_out, "w") as new_vis:
+        new_vis.write(replacement)
+
+    if change_checker == 0:
+        return "WARNING: No changes made"
+
+def visualisation_plan_remove_item(item_number, vis_file_in=str, vis_file_out=None):
+    """
+    Don't forget that if you use this is combination with the number altering that you need to match the altered number.
+    If you are removing multiple items, remove the higher numbers first.
+    item_number can be a string or integer.
+    Do not specify file_out if you want to overwrite.
+    """
+
+    if vis_file_out == None:
+        vis_file_out = vis_file_in
+
+    with open(vis_file_in, 'r') as vis:
+        updated_text = ""
+        number_corrector = 0
+
+        for line in vis:
+            line = line.strip().split(" : ")
+
+            # IF the line starts with item then skip ('item' will be written later)
+            if line[0] == "item":
+                continue
+
+            # IF the line starts with NUMBER, decide whether to read or write:
+            if line[0][0:len(line[0]) - 2] == "NUMBER":
+
+                # IF it is the number of interest read the next line too, not writing either
+                # and add one to the index corrector:
+                if line[0][-1] == str(item_number):
+                    next(vis)
+                    number_corrector += 1
+
+                # IF a different number:
+                if line[0][-1] != str(item_number):
+                    new_number = int(line[0][-1]) - number_corrector
+                    line[0] = str(line[0][0:len(line[0]) - 1] + str(new_number))
+                    updated_text = updated_text + 'item \n' + " : ".join(line) + "\n" + next(vis)
+
+            # If neither, just copy the line:
+            else:
+                updated_text = updated_text + " : ".join(line) + "\n"
+
+    with open(vis_file_out, "w") as new_vis:
+        new_vis.write(updated_text)
+
+    if new_number == 0:
+        return "WARNING: No lines were edited"
+
+
+# --- SET UP A BASEFLOW BOUNDARY FOR SHETRAN ---
+def bhb_scrape_catchment_grid(frd_filepath):
+    catchment_grid=[]
+    scrape_line = False
+    with open(frd_filepath, 'r') as frd:
+        lines = frd.readlines()
+    for line in lines:
+        if line.startswith(":FR34"):
+            scrape_line=True
+            continue
+        if line.startswith(":FR35"):
+            scrape_line=False
+        if scrape_line:
+            catchment_grid.append(line)
+    return catchment_grid
+
+def bhb_update_catchment_grid(existing_grid, old_value, new_value):
+    new_grid = []
+    for line_number in range(len(existing_grid)):
+        rev_line_number = len(existing_grid)-line_number
+        line_split = (existing_grid[line_number].split(f" {str(rev_line_number)} "))
+        new_grid.append(f"{line_split[0]} {str(rev_line_number)} {line_split[1].replace(str(old_value), str(new_value))}")
+    return new_grid
+
+def bhb_add_VS11_flowboundary(vsd_filepath):
+    # This adds a 1 in the NVSBF slot of the VSD vs11 - this means that there is 1 base flow boundary.
+    with open(vsd_filepath, 'r') as vsd:
+        lines=vsd.readlines()
+    copy_lines=True
+    with open(vsd_filepath, 'w') as vsd:
+        for line in lines:
+            if copy_lines:
+                if not line.startswith(":VS11"):
+                    vsd.writelines(line)
+                else:
+                    vsd.writelines(line)
+                    vsd.writelines(" 0    0    0    0    0    1    0    0\n")
+                    copy_lines=False
+            else:
+                continue
+
+def bhb_append_vs_frames(vsd_filepath, grid_1s, grid_7s):
+    with open(vsd_filepath, 'a') as vsd:
+        vsd.writelines(":VS17 - grid of types of head boundary conditions\n")
+        for line in grid_7s:
+            vsd.writelines(line)
+        vsd.writelines(":VS18 - grid categories of head boundary conditions\n")
+        for line in grid_1s:
+            vsd.writelines(line)
+
+def bhb_create_input_bhb(bhb_filepath, times, values):
+    if len(times) != len(values):
+        print("ERROR, times and values must be lists of the same length. Times should be in format 'yyyy/mm/dd'")
+    # Write the header:
+    with open(bhb_filepath, 'w') as bhb:
+        bhb.writelines(f"Bottom flow boundary: {len(times)}, m3s\n")
+        # Write the flows:
+        for entry in range(len(times)):
+            string = times[entry].replace('/', '\t')
+            bhb.writelines(f"{string}\t0\t0\t{values[entry]}\n")
+
+def edit_RunData_line(rundata_filepath, element_number, entry):
+    # Read file in read mode 'r'
+    with open(rundata_filepath, 'r') as file:
+        lines = file.readlines()
+    # Run through the contents and overwrite the relevant line with the new content, else write the existing line:
+    with open(rundata_filepath, 'w') as file:
+        for line in lines:
+            if line.startswith(str(element_number)+":"):
+                file.writelines(line)
+                file.writelines(entry)  # This must not have an empty line beneath it.
+            else:
+                file.writelines(line)
+
+def bhb_add_SHETRAN_baseflow_boundary(vsdfilepath, frdfilepath, bhbfilepath, bhb_times, bhb_values, rundatafilepath):
+    bhb_add_VS11_flowboundary(vsd_filepath=vsdfilepath)
+    grid1s = bhb_scrape_catchment_grid(frd_filepath=frdfilepath)
+    grid7s = bhb_update_catchment_grid(existing_grid=grid1s, old_value=1, new_value=7)
+    bhb_append_vs_frames(vsd_filepath=vsdfilepath, grid_1s=grid1s, grid_7s=grid7s)
+    bhb_create_input_bhb(bhb_filepath=bhbfilepath, times=bhb_times, values=bhb_values)
+    edit_RunData_line(rundata_filepath=rundatafilepath, element_number=35, entry=os.path.split(bhbfilepath)[-1])
+
+def mmPERday_to_cumecs(value):
+    return value/100/24/60/60
+
+# --- RUN SHETRAN ---
+def run_SHETRAN_skip_pause(exe_filepath, rundata_filepath, print_timestep=True, force_continue=False):
+    if not force_continue:
+        subprocess.call([exe_filepath, '-f ', rundata_filepath])
+        return True
+    else:
+        successful_simulation = True
+        with Popen([exe_filepath, '-f ', rundata_filepath], stdout=PIPE, stdin=PIPE, text=True) as process:
+            while successful_simulation:
+                out = process.stdout.readline().lstrip()  # .decode('utf-8')
+                if print_timestep:
+                    print(out)
+                if out.startswith("Fortran Pause"):
+                    print('\n"FORTRAN PAUSE" detected. Exiting simulation.', flush=True, end="\n")
+                    successful_simulation = False
+                    process.kill()
+                    break  # process.terminate() # process.communicate('\n') # process.****()
+                if out.startswith('Normal completion'):
+                    break
+        return successful_simulation
+
