@@ -1,4 +1,3 @@
-
 # --- Import Packages ---
 import os
 import numpy as np
@@ -10,6 +9,7 @@ import pandas as pd
 import h5py
 import subprocess
 from subprocess import Popen, PIPE, STDOUT
+
 
 # --- Define Functions ---
 
@@ -23,6 +23,7 @@ def load_recorded_flow(flow_path):
     flow['Flow'][flow['Flow'] < 0] = np.nan
     return flow
 
+
 def load_shetran_regular_discharge(flow_path, st=None):
     flow = pd.read_csv(flow_path, skiprows=1, header=None)
     if st is None:
@@ -31,6 +32,7 @@ def load_shetran_regular_discharge(flow_path, st=None):
     flow.index.name = "Date"
     flow.columns = ["Flow"]
     return flow
+
 
 def load_shetran_h5(h5_path, element_number, h5_variable=None, start_date='01/01/2010'):
     # This will only read outputs that are in list form (not grid).
@@ -89,6 +91,7 @@ def load_shetran_h5(h5_path, element_number, h5_variable=None, start_date='01/01
 
         return df
 
+
 # --- CALCULATE OBJECTIVE FUNCTIONS ---
 def obj_functions(recorded_discharge, simulated_discharge, period: list = None):
     #     """
@@ -118,7 +121,7 @@ def obj_functions(recorded_discharge, simulated_discharge, period: list = None):
 
     # Calculate the objective function:
     rec, sim = flows.columns
-    performance_df = {"NSE": np.round(he.evaluator(he.nse,   flows[rec], flows[sim]), 2),
+    performance_df = {"NSE": np.round(he.evaluator(he.nse, flows[rec], flows[sim]), 2),
                       "RMSE": np.round(he.evaluator(he.rmse, flows[rec], flows[sim]), 2),
                       "KGE": np.round(he.evaluator(he.kge, flows[rec], flows[sim])[0], 2),
                       "KGE_r": np.round(he.evaluator(he.kge, flows[rec], flows[sim])[1], 2),
@@ -130,9 +133,9 @@ def obj_functions(recorded_discharge, simulated_discharge, period: list = None):
 
     return performance_df
 
+
 # --- EDIT INPUT AND LIBRARY FILES ---
 def copy_library_inputs(library_filepath, new_folder):
-
     # Set a list of the names of the required files in the library file:
     required_files = ["<DEMMeanFileName>", "<DEMminFileName>", "<MaskFileName>", "<VegMap>", "<SoilMap>", "<LakeMap>",
                       "<PrecipMap>", "<PeMap>", "<PrecipitationTimeSeriesData>", "<EvaporationTimeSeriesData>",
@@ -171,16 +174,23 @@ def edit_xml_variable(filepath, variable, value):
             else:
                 file.writelines(line)
 
+
 def set_library_date(library_path, date, start):
     # date: str - "dd/mm/yyyy"
     # start: True or False depending on whether you want to edit the start or the end date
     values = date.split("/")
     prefix = "Start" if start else "End"
-    edit_xml_variable(filepath=library_path, variable=prefix+"Day", value=values[0])
-    edit_xml_variable(filepath=library_path, variable=prefix+"Month", value=values[1])
-    edit_xml_variable(filepath=library_path, variable=prefix+"Year", value=values[2])
+    edit_xml_variable(filepath=library_path, variable=prefix + "Day", value=values[0])
+    edit_xml_variable(filepath=library_path, variable=prefix + "Month", value=values[1])
+    edit_xml_variable(filepath=library_path, variable=prefix + "Year", value=values[2])
+
 
 def edit_xml_line(filepath, oldline, newline):
+
+    # ensure lines end with newlines:
+    oldline = f'{oldline}\n'.replace('\n\n', '\n')
+    newline = f'{newline}\n'.replace('\n\n', '\n')
+
     # Read file in read mode 'r'
     with open(filepath, 'r') as file:
         lines = file.readlines()
@@ -188,10 +198,12 @@ def edit_xml_line(filepath, oldline, newline):
     # Run through the contents and overwrite the relevant line with the new content, else write the existing line:
     with open(filepath, 'w') as file:
         for line in lines:
-            if line == oldline + "\n":
-                file.writelines(newline + "\n")
+            if line == oldline:
+                file.writelines(newline)
+                print(newline)
             else:
                 file.writelines(line)
+
 
 def edit_VSD(filepath):
     # Append the following lines to the VSD file:
@@ -210,6 +222,7 @@ def edit_VSD(filepath):
         file.writelines("      3 00110\n")
         file.writelines("      2 00010\n")
         file.writelines("      1 00000\n")
+
 
 def visualisation_plan_swap_line(old_line, new_line, file_in, file_out=None, strip_ws=True):
     """
@@ -248,6 +261,7 @@ def visualisation_plan_swap_line(old_line, new_line, file_in, file_out=None, str
 
     if change_checker == 0:
         return "WARNING: No changes made"
+
 
 def visualisation_plan_remove_item(item_number, vis_file_in=str, vis_file_out=None):
     """
@@ -299,33 +313,36 @@ def visualisation_plan_remove_item(item_number, vis_file_in=str, vis_file_out=No
 
 # --- SET UP A BASEFLOW BOUNDARY FOR SHETRAN ---
 def bhb_scrape_catchment_grid(frd_filepath):
-    catchment_grid=[]
+    catchment_grid = []
     scrape_line = False
     with open(frd_filepath, 'r') as frd:
         lines = frd.readlines()
     for line in lines:
         if line.startswith(":FR34"):
-            scrape_line=True
+            scrape_line = True
             continue
         if line.startswith(":FR35"):
-            scrape_line=False
+            scrape_line = False
         if scrape_line:
             catchment_grid.append(line)
     return catchment_grid
 
+
 def bhb_update_catchment_grid(existing_grid, old_value, new_value):
     new_grid = []
     for line_number in range(len(existing_grid)):
-        rev_line_number = len(existing_grid)-line_number
+        rev_line_number = len(existing_grid) - line_number
         line_split = (existing_grid[line_number].split(f" {str(rev_line_number)} "))
-        new_grid.append(f"{line_split[0]} {str(rev_line_number)} {line_split[1].replace(str(old_value), str(new_value))}")
+        new_grid.append(
+            f"{line_split[0]} {str(rev_line_number)} {line_split[1].replace(str(old_value), str(new_value))}")
     return new_grid
+
 
 def bhb_add_VS11_flowboundary(vsd_filepath):
     # This adds a 1 in the NVSBF slot of the VSD vs11 - this means that there is 1 base flow boundary.
     with open(vsd_filepath, 'r') as vsd:
-        lines=vsd.readlines()
-    copy_lines=True
+        lines = vsd.readlines()
+    copy_lines = True
     with open(vsd_filepath, 'w') as vsd:
         for line in lines:
             if copy_lines:
@@ -334,9 +351,10 @@ def bhb_add_VS11_flowboundary(vsd_filepath):
                 else:
                     vsd.writelines(line)
                     vsd.writelines(" 0    0    0    0    0    1    0    0\n")
-                    copy_lines=False
+                    copy_lines = False
             else:
                 continue
+
 
 def bhb_append_vs_frames(vsd_filepath, grid_1s, grid_7s):
     with open(vsd_filepath, 'a') as vsd:
@@ -346,6 +364,7 @@ def bhb_append_vs_frames(vsd_filepath, grid_1s, grid_7s):
         vsd.writelines(":VS18 - grid categories of head boundary conditions\n")
         for line in grid_1s:
             vsd.writelines(line)
+
 
 def bhb_create_input_bhb(bhb_filepath, times, values):
     if len(times) != len(values):
@@ -358,6 +377,7 @@ def bhb_create_input_bhb(bhb_filepath, times, values):
             string = times[entry].replace('/', '\t')
             bhb.writelines(f"{string}\t0\t0\t{values[entry]}\n")
 
+
 def edit_RunData_line(rundata_filepath, element_number, entry):
     # Read file in read mode 'r'
     with open(rundata_filepath, 'r') as file:
@@ -365,11 +385,12 @@ def edit_RunData_line(rundata_filepath, element_number, entry):
     # Run through the contents and overwrite the relevant line with the new content, else write the existing line:
     with open(rundata_filepath, 'w') as file:
         for line in lines:
-            if line.startswith(str(element_number)+":"):
+            if line.startswith(str(element_number) + ":"):
                 file.writelines(line)
                 file.writelines(entry)  # This must not have an empty line beneath it.
             else:
                 file.writelines(line)
+
 
 def bhb_add_SHETRAN_baseflow_boundary(vsdfilepath, frdfilepath, bhbfilepath, bhb_times, bhb_values, rundatafilepath):
     bhb_add_VS11_flowboundary(vsd_filepath=vsdfilepath)
@@ -379,8 +400,10 @@ def bhb_add_SHETRAN_baseflow_boundary(vsdfilepath, frdfilepath, bhbfilepath, bhb
     bhb_create_input_bhb(bhb_filepath=bhbfilepath, times=bhb_times, values=bhb_values)
     edit_RunData_line(rundata_filepath=rundatafilepath, element_number=35, entry=os.path.split(bhbfilepath)[-1])
 
+
 def mmPERday_to_cumecs(value):
-    return value/100/24/60/60
+    return value / 100 / 24 / 60 / 60
+
 
 # --- RUN SHETRAN ---
 def run_SHETRAN_skip_pause(exe_filepath, rundata_filepath, print_timestep=True, force_continue=False):
@@ -402,7 +425,6 @@ def run_SHETRAN_skip_pause(exe_filepath, rundata_filepath, print_timestep=True, 
                 if out.startswith('Normal completion'):
                     break
         return successful_simulation
-
 
 
 def read_multiple_tables_from_csv(file_path, table_start_indicator='>'):
@@ -443,7 +465,7 @@ def read_multiple_tables_from_csv(file_path, table_start_indicator='>'):
         tables[t] = tables[t].loc[:, ~(tables[t] == '').all()]
 
     # Make table text lower case:
-    tables = [t.applymap(lambda x: x.lower() if isinstance(x, str) else x) for t in tables]
+    # tables = [t.applymap(lambda x: x.lower() if isinstance(x, str) else x) for t in tables]
 
     return tables, table_names, lines
 
@@ -454,3 +476,30 @@ def convert_to_float(value):
         return float(value)
     except ValueError:
         return value
+
+
+def set_trial_parameters(name, lower, upper, original_value, trial):
+    lower = convert_to_float(lower)
+    upper = convert_to_float(upper)
+
+    # If the inputs are still strings, then they are text, and not optimised, so return as is:
+    if type(upper) == str:
+        param = upper
+    # Else find a suitable value:
+    elif (abs(upper) == 9999) or (abs(lower) == 9999):
+        param = original_value
+    # Or if they are the same, then just return the upper value:
+    elif upper == lower:
+        param = upper
+    else:
+        # print(trial.suggest_float(name, lower, upper))
+        param = round(trial.suggest_float(name, lower, upper), 3)
+
+    return str(param)
+
+
+def find_table_from_list(table_list, table_names, table_identifier):
+    for x in range(len(table_names)):
+        if table_identifier.lower() in table_names[x]:
+            table = table_list[x]
+    return table
