@@ -403,3 +403,54 @@ def run_SHETRAN_skip_pause(exe_filepath, rundata_filepath, print_timestep=True, 
                     break
         return successful_simulation
 
+
+
+def read_multiple_tables_from_csv(file_path, table_start_indicator='>'):
+    with open(file_path, 'r') as file:
+        lines = file.readlines()
+
+    # When reading in files, it seems to always trip over the first character, so let's skip the first line as a title.
+    lines = lines[1:]
+
+    tables = []
+    table_names = []
+    table_data = []
+    headers = None
+
+    for line in lines:
+        # Check if the line starts with the table indicator
+        if line.startswith(table_start_indicator):
+            # If we have collected data for a previous table, save it
+            if table_data:
+                df = pd.DataFrame(table_data, columns=headers)
+                tables.append(df)
+                table_data = []
+
+            # Extract headers and remove the indicator
+            headers = line.replace(table_start_indicator, '').strip().split(',')
+            # Extract the table name (first column name of the headers)
+            table_names.append(headers[0].lower())
+        else:
+            # Collect table rows
+            table_data.append(line.strip().split(','))
+
+    # Append the last table
+    if table_data:
+        df = pd.DataFrame(table_data, columns=headers)
+        tables.append(df)
+
+    for t in range(len(tables)):
+        tables[t] = tables[t].loc[:, ~(tables[t] == '').all()]
+
+    # Make table text lower case:
+    tables = [t.applymap(lambda x: x.lower() if isinstance(x, str) else x) for t in tables]
+
+    return tables, table_names, lines
+
+
+# Function to attempt converting a string to float (for dealing with Soil Type parameter)
+def convert_to_float(value):
+    try:
+        return float(value)
+    except ValueError:
+        return value
