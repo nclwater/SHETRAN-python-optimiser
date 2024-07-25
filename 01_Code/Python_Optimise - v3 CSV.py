@@ -11,6 +11,20 @@ There is a yml file there and in the 01_Code folder that can be used for recreat
     1. Navigate to your Water Blades folder and paste in the yml file.
     2. conda env create --prefix C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise --file SHETRAN_Optimise_env_export.yml
 
+TODO:
+    - Build in a check that there is recorded data in the calibration period.
+    - Currently all trial values are the same... so different soils are given same K... fix this
+    - Create clearer structure.
+    - Set additional calibration parameters:
+        - Multiple Soils.
+        - Vegetation.
+        - A/P.
+        - Baseflow.
+    - Consider whether you should add a step/log argument into the trial for different parameters
+    - Make the first simulation be the original
+    - Consider making a targeted optimiser where the mass balance affects the A/P or the baseflow boundary.
+    - Make multi-objective optimisation: https://stackoverflow.com/questions/69071684/how-to-optimize-for-multiple-metrics-in-optuna
+    - Improve visualisation after optimisation: https://www.kaggle.com/code/bextuychiev/no-bs-guide-to-hyperparameter-tuning-with-optuna
 
 """
 
@@ -20,6 +34,7 @@ import os
 import re
 import optuna  # https://optuna.readthedocs.io/en/stable/installation.html
 import random
+import time
 
 
 # --- Set PATHS ---
@@ -35,7 +50,6 @@ simulation_name = "1001"
 
 # Get the location of the SHETRAN executables. This depends on whether you're running on your laptop or Blade 1:
 blade = True if 'CEG-B0' in os.environ['COMPUTERNAME'] else False
-print(blade)
 software = 'C:/ProgramData/Water_Blade_Programs/BenSmith/SHETRAN_snow_4.5.2/' if blade else "O:/03_SHETRAN_snow_4.5.2/"
 
 # ---  Load in the csv file containing the optimisation parameter values ---
@@ -50,7 +64,7 @@ target_flow = load_recorded_flow(flow_file_path)
 # Create a file for holding statistics and tracking runs:
 counter_path = Uncalibrated_Simulation_Folder + "00_Optimisation_Tracker.txt"
 with open(counter_path, "w") as c:
-    c.write("Run,KGE\n")
+    c.write("Run,NSE,Timestamp\n")
 
 # # Build simulation (based on Original LibraryFile) in a new folder:
 # if not os.path.exists(root + '1001_APM - PyCal'):
@@ -65,7 +79,7 @@ soil_params = find_table_from_list(tables, table_names, 'Soil')
 soil_numbers = soil_params['Soil Number'].unique()
 
 # Set up the function for optimising:
-def executeSHETRAN_CSVoptimiser(trial):
+def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
 
     # If running on the blade, we can parallelise the optimisation:
     if blade:
@@ -93,8 +107,8 @@ def executeSHETRAN_CSVoptimiser(trial):
         librarylines = file.readlines()
 
     # 0.1 Create an optimised library file:
-    new_library_file = os.path.join(simulation_folder,
-                                    Uncalibrated_LibraryFile_Name.split(".")[0] + "_opt_" + str(counter) + ".xml")
+    temporary_LibraryFile_name = Uncalibrated_LibraryFile_Name.split(".")[0] + "_opt_" + str(counter) + ".xml"
+    new_library_file = os.path.join(simulation_folder, temporary_LibraryFile_name)
     shutil.copy2(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name), new_library_file)
 
     # Shorten the simulation:
@@ -106,10 +120,11 @@ def executeSHETRAN_CSVoptimiser(trial):
         new_libline = ''
         for p in range(len(libline_values)):
             parameter = set_trial_parameters(
-                soil_params.columns[p+2].replace(' ', '_'),
-                soil_params[(soil_params['Soil Number'] == sn) & (soil_params['Upper or Lower Bound'] == 'Lower')][soil_params.columns[p+2]].values[0],
-                soil_params[(soil_params['Soil Number'] == sn) & (soil_params['Upper or Lower Bound'] == 'Upper')][soil_params.columns[p+2]].values[0],
-                libline_values[p], trial)
+                name=f"{soil_params.columns[p + 2].replace(' ', '_')}_{str(sn)}",
+                lower=soil_params[(soil_params['Soil Number'] == sn) & (soil_params['Upper or Lower Bound'] == 'Lower')][soil_params.columns[p+2]].values[0],
+                upper=soil_params[(soil_params['Soil Number'] == sn) & (soil_params['Upper or Lower Bound'] == 'Upper')][soil_params.columns[p+2]].values[0],
+                original_value=libline_values[p],
+                trial=trial)
 
             new_libline = ','.join([new_libline, parameter])
         # Add on the xml closer and remove unneeded decimals (so that the soil numbers match):
@@ -121,13 +136,12 @@ def executeSHETRAN_CSVoptimiser(trial):
     # Run SHETRAN prepare:
     subprocess.call([software + "shetran-prepare-snow.exe", new_library_file])
 
-    # # Edit the visualisation plan to give daily groundwater levels and remove unnecessary outputs:
-    # vis_plan_filepath = f"{simulation_folder}input_{simulation_name}_visualisation_plan.txt"
-    # for n in [6, 5, 4, 3, 1]:
-    #     visualisation_plan_remove_item(item_number=n, vis_file_in=vis_plan_filepath)
+    # Edit the visualisation remove unnecessary outputs:
+    vis_plan_filepath = f"{simulation_folder}input_{simulation_name}_visualisation_plan.txt"
+    for n in [6, 5, 4, 3, 1]:
+        visualisation_plan_remove_item(item_number=n, vis_file_in=vis_plan_filepath)
 
     #  --- Run SHETRAN simulation ---
-    print('RUN SHETRAN')
     os.chdir(software)  # For some reason SHETRAN often needs to be run from the software path!
     successful_simulation = run_SHETRAN_skip_pause(
         exe_filepath='shetran.exe',
@@ -140,26 +154,34 @@ def executeSHETRAN_CSVoptimiser(trial):
             f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt", st="01/01/1980")
         p = obj_functions(recorded_discharge=target_flow, simulated_discharge=sim_flow,
                           period=["1996-01-01", "2000-01-01"])
-        obj_out = p['KGE'][0]
+        NSE = p['NSE'][0]
+        KGE = p["KGE"][0]
     else:
-        obj_out = -100
+        NSE = -100
+        KGE = -100
 
     # --- Tidy Up ---
 
-    # Save discharge:
+    # Save Library File and Discharge Files:
+    if not os.path.exists(Uncalibrated_Simulation_Folder + 'Optimisation_Outputs'):
+        os.makedirs(Uncalibrated_Simulation_Folder + 'Optimisation_Outputs')
+    shutil.copy2(new_library_file, f"{Uncalibrated_Simulation_Folder}Optimisation_Outputs/{temporary_LibraryFile_name}")
     shutil.copy2(f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
-                 f"{Uncalibrated_Simulation_Folder}output_{simulation_name}_discharge_sim_regulartimestep_No{counter}_{obj_out}.txt")
+                 f"{Uncalibrated_Simulation_Folder}Optimisation_Outputs/output_{simulation_name}_discharge_sim_regulartimestep_No{counter}_{NSE}.txt")
 
     # Save Statistics:
     with open(counter_path, 'a') as file:
-        file.write(f"{counter},{obj_out}\n")
+        file.write(f"{counter},{NSE},{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())}\n")
 
     # Print statistics to console:
-    print(f"{counter}, {obj_out}")
+    print(f"{counter}, {NSE}")
+
+    # Remove the simulation folder if running in parallel
+    if blade:
+        shutil.rmtree(simulation_folder)
 
     # Return objective function to optimise:
-    return obj_out
-
+    return NSE
 
 
 # --- Run Optimization ---
@@ -167,7 +189,7 @@ def executeSHETRAN_CSVoptimiser(trial):
 # Create a study object and optimize
 study = optuna.create_study(direction='maximize')  # minimize
 number_of_jobs = 30 if blade else 1
-study.optimize(executeSHETRAN_CSVoptimiser, n_trials=200, n_jobs=number_of_jobs, show_progress_bar=True)
+study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=60, n_jobs=number_of_jobs, show_progress_bar=True)
 
 # Print the best parameters
 print('Best trial:')
