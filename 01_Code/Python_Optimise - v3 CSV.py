@@ -104,7 +104,7 @@ def executeSHETRAN_csvootimiser(trial):
     successful_simulation = run_SHETRAN_skip_pause(
         exe_filepath='shetran.exe',
         rundata_filepath=f"{new_simulation_folder}rundata_{simulation_name}.txt",
-        print_timestep=False, force_continue=False)
+        print_timestep=True, force_continue=True)
 
     # --- Generate Objective Function Values ---
     if successful_simulation:
@@ -120,7 +120,7 @@ def executeSHETRAN_csvootimiser(trial):
 
     # Save discharge:
     shutil.copy2(f"{new_simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
-                 f"{root}Optimisation/output_{simulation_name}_discharge_sim_regulartimestep_No{counter}_{KGE}.txt")
+                 f"{root}Optimisation/output_{simulation_name}_discharge_sim_regulartimestep_No{counter}_{obj_out}.txt")
 
     # Save Statistics:
     with open(counter_path, 'a') as file:
