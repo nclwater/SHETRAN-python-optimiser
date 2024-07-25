@@ -110,7 +110,6 @@ def executeSHETRAN_groundwater(trial):
                                       bhb_times=["1980/01/01", "1990/10/30"],
                                       bhb_values=[mmPERday_to_cumecs(baseflowboundary),
                                                   mmPERday_to_cumecs(baseflowboundary)])
-                                                  mmPERday_to_cumecs(baseflowboundary)])
 
     # Edit the visualisation plan to give daily groundwater levels and remove unnecessary outputs:
     vis_plan_filepath = f"{sim_dir}input_{simulation_name}_visualisation_plan.txt"
