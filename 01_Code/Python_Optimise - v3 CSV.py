@@ -6,6 +6,9 @@
 --- Notes ---
 This is set up to work on Blade 4
 conda activate C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise
+S:
+cd "02 - Python Optimiser\01_Code"
+python ...
 
 There is a yml file there and in the 01_Code folder that can be used for recreating the env elsewhere:
     1. Navigate to your Water Blades folder and paste in the yml file.
@@ -182,6 +185,7 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
 
     # Return objective function to optimise:
     return NSE
+    # return random.randint(3, 9)
 
 
 # --- Run Optimization ---
@@ -189,7 +193,7 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
 # Create a study object and optimize
 study = optuna.create_study(direction='maximize')  # minimize
 number_of_jobs = 30 if blade else 1
-study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=60, n_jobs=number_of_jobs, show_progress_bar=True)
+study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=3, n_jobs=number_of_jobs, show_progress_bar=True)
 
 # Print the best parameters
 print('Best trial:')
