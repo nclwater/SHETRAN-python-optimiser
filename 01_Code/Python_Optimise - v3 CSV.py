@@ -16,11 +16,7 @@ There is a yml file there and in the 01_Code folder that can be used for recreat
 
 TODO:
     - Build in a check that there is recorded data in the calibration period.
-    - Create clearer structure.
     - Set additional calibration parameters:
-        - Multiple Soils.
-        - Vegetation.
-        - A/P.
         - Baseflow.
     - Consider whether you should add a step/log argument into the trial for different parameters
     - Make the first simulation be the original
@@ -46,6 +42,9 @@ import time
 # --- SET PATHS ---
 # root = 'O:/02_Simulations/Fortran Comparison/'
 root = 'C:/BenSmith/'
+
+# Set to True if you want to test parameter changes without running SHETRAN:
+run_as_test = False
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
 Uncalibrated_Simulation_Folder = root + '1001_APM - PyCal/'
@@ -133,7 +132,7 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
         'Veg':  ['Veg Type #', 'VegetationDetail']
     }
 
-    # Loop through the parameter groups (soils/vegetations) and change the parameters accordingly
+    # Loop through the parameter groups (soils/vegetation) and change the parameters accordingly
     for parameter_key, details in parameter_details.items():
 
         # Extract the parameter details for the current group:
@@ -176,56 +175,60 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
 
     # --- RUN SHETRAN PREPARE.EXE AND EDIT SHETRAN INPUT FILES ---
 
-    # Set up the simulation by running SHETRAN prepare.exe:
-    subprocess.call([software + "shetran-prepare-snow.exe", new_library_file])
+    if run_as_test:
+        return random.randint(3, 9)
 
-    # Edit the visualisation remove unnecessary outputs:
-    vis_plan_filepath = f"{simulation_folder}input_{simulation_name}_visualisation_plan.txt"
-    for n in [6, 5, 4, 3, 1]:
-        visualisation_plan_remove_item(item_number=n, vis_file_in=vis_plan_filepath)
-
-    #  --- RUN SHETRAN SIMULATION ---
-    os.chdir(software)  # For some reason SHETRAN often needs to be run from the software path!
-    successful_simulation = run_SHETRAN_skip_pause(
-        exe_filepath='shetran.exe',
-        rundata_filepath=f"{simulation_folder}rundata_{simulation_name}.txt",
-        print_timestep=False, force_continue=True)
-
-    # --- GENERATE OBJECTIVE FUNCTION VALUES ---
-    if successful_simulation:
-        sim_flow = load_shetran_regular_discharge(
-            f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt", st="01/01/1980")
-        p = obj_functions(recorded_discharge=target_flow, simulated_discharge=sim_flow,
-                          period=["1996-01-01", "2000-01-01"])
-        NSE = p['NSE'][0]
-        KGE = p["KGE"][0]
     else:
-        NSE = -100
-        KGE = -100
 
-    # --- TIDY UP ---
+        # Set up the simulation by running SHETRAN prepare.exe:
+        subprocess.call([software + "shetran-prepare-snow.exe", new_library_file])
 
-    # Save Library File and Discharge Files:
-    if not os.path.exists(Optimisation_output_folder):
-        os.makedirs(Optimisation_output_folder)
-    shutil.copy2(new_library_file, f"{Optimisation_output_folder}/{temporary_LibraryFile_name}")
-    shutil.copy2(f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
-                 f"{Optimisation_output_folder}output_{simulation_name}_discharge_sim_regulartimestep_No{counter}_{NSE}.txt")
+        # Edit the visualisation remove unnecessary outputs:
+        vis_plan_filepath = f"{simulation_folder}input_{simulation_name}_visualisation_plan.txt"
+        for n in [6, 5, 4, 3, 1]:
+            visualisation_plan_remove_item(item_number=n, vis_file_in=vis_plan_filepath)
 
-    # Save Statistics:
-    with open(Optimisation_Tracker_path, 'a') as file:
-        file.write(f"{counter},{NSE},{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())}\n")
+        #  --- RUN SHETRAN SIMULATION ---
+        os.chdir(software)  # For some reason SHETRAN often needs to be run from the software path!
+        successful_simulation = run_SHETRAN_skip_pause(
+            exe_filepath='shetran.exe',
+            rundata_filepath=f"{simulation_folder}rundata_{simulation_name}.txt",
+            print_timestep=False, force_continue=True)
 
-    # Print statistics to console:
-    print(f"{counter}, {NSE}")
+        # --- GENERATE OBJECTIVE FUNCTION VALUES ---
+        if successful_simulation:
+            sim_flow = load_shetran_regular_discharge(
+                f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt", st="01/01/1980")
+            p = obj_functions(recorded_discharge=target_flow, simulated_discharge=sim_flow,
+                              period=["1996-01-01", "2000-01-01"])
+            NSE = p['NSE'][0]
+            KGE = p["KGE"][0]
+        else:
+            NSE = -100
+            KGE = -100
 
-    # Remove the simulation folder if running in parallel
-    if blade:
-        shutil.rmtree(simulation_folder)
+        # --- TIDY UP ---
 
-    # Return objective function to optimise:
-    return NSE
-    # return random.randint(3, 9)
+        # Save Library File and Discharge Files:
+        if not os.path.exists(Optimisation_output_folder):
+            os.makedirs(Optimisation_output_folder)
+        shutil.copy2(new_library_file, f"{Optimisation_output_folder}/{temporary_LibraryFile_name}")
+        shutil.copy2(f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
+                     f"{Optimisation_output_folder}output_{simulation_name}_discharge_sim_regulartimestep_No{counter}_{NSE}.txt")
+
+        # Save Statistics:
+        with open(Optimisation_Tracker_path, 'a') as file:
+            file.write(f"{counter},{NSE},{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())}\n")
+
+        # Print statistics to console:
+        print(f"{counter}, {NSE}")
+
+        # Remove the simulation folder if running in parallel
+        if blade:
+            shutil.rmtree(simulation_folder)
+
+        # Return objective function to optimise:
+        return NSE
 
 
 # --- RUN OPTIMISATION ---
@@ -236,8 +239,8 @@ with open(Optimisation_Tracker_path, "w") as c:
 
 # Create a study object and optimize:
 study = optuna.create_study(direction='maximize')  # minimize
-number_of_jobs = 10 if blade else 1
-study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=60, n_jobs=number_of_jobs, show_progress_bar=True)
+number_of_jobs = 2 if blade else 1
+study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=4, n_jobs=number_of_jobs, show_progress_bar=True)
 
 # Print the best parameters:
 print('Best trial:')
