@@ -8,7 +8,7 @@ This is set up to work on Blade 4
 conda activate C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise
 S:
 cd "02 - Python Optimiser\01_Code"
-python ...
+python "Python_Optimise - v3 CSV.py"
 
 There is a yml file there and in the 01_Code folder that can be used for recreating the env elsewhere:
     1. Navigate to your Water Blades folder and paste in the yml file.
@@ -30,6 +30,7 @@ TODO:
     - Set the script to load the recorded flows based on the path in the optimisation csv.
     - Consider passing more arguments to the SHETRAN optimiser instead of hard coding them in the script.
     - Find out whether you can output the study object for further investigation / future improvements.
+    - Consider writing a script that will generate the Python Optimise Parameters CSV file from a library file.
 
 """
 
@@ -62,6 +63,9 @@ software = 'C:/ProgramData/Water_Blade_Programs/BenSmith/SHETRAN_snow_4.5.2/' if
 
 # Set the path for a file for tracking optimisation outputs:
 Optimisation_Tracker_path = Uncalibrated_Simulation_Folder + "00_Optimisation_Tracker.txt"
+
+# Set a path for a folder to hold the optimisation outputs:
+Optimisation_output_folder = Uncalibrated_Simulation_Folder + 'Optimisation_Outputs/'
 
 
 # ---  LOAD IN THE OPTIMISATION CSV ---
@@ -126,7 +130,7 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
     parameter_details = {
         # parameter string that is common in CSV table names: [XML/csv parameter ID name, XML group name]
         'Soil': ['Soil Number', 'SoilProperty'],
-        'Veg':  ['Vegetation Type', 'VegetationDetail']
+        'Veg':  ['Veg Type #', 'VegetationDetail']
     }
 
     # Loop through the parameter groups (soils/vegetations) and change the parameters accordingly
@@ -139,30 +143,35 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
         param_ID = parameter_table[param_ID_column]
         param_bounds = parameter_table['Upper or Lower Bound']
 
-        # Get a list of the soils that need changing:
-        soil_numbers = parameter_table[param_ID_column].unique()
+        # Iterate through each of the XML lines (i.e. SoilProperties or VegetationDetails) that require changing:
+        for sn in parameter_table[param_ID_column].unique():
 
-
-        for sn in soil_numbers:
+            # Get the original library file line:
             library_text_line = [line for line in library_file_text if line.startswith(f'<{param_XMLname}>{sn},')][0]
+            # Extract the original parameter values:
             library_text_values = re.sub(rf'{param_XMLname}|[<>/\n]', '', library_text_line).split(',')
+            # Set up a new empty line:
             new_library_text_line = ''
+            # Run through the parameters and swap them for new values if appropriate:
             for p in range(len(library_text_values)):
+                # Get the parameter column number:
                 param_col = parameter_table.columns[p+2]
+                # Generate a new parameter (or keep the old one)
                 parameter = set_trial_parameters(
                     name=f"{parameter_table.columns[p + 2].replace(' ', '_')}_{str(sn)}",
                     lower=parameter_table[(param_ID == sn) & (param_bounds == 'Lower')][param_col].values[0],
                     upper=parameter_table[(param_ID == sn) & (param_bounds == 'Upper')][param_col].values[0],
                     original_value=library_text_values[p],
                     trial=trial)
-
+                # Add the parameter to the new XML line we are building
                 new_library_text_line = ','.join([new_library_text_line, parameter])
 
-            # Add on the xml parameter group names and remove unneeded decimals (so that the param_ID's match original):
+            # Now that we have the parameter values, dd on the xml parameter group names:
             new_library_text_line = f'<{param_XMLname}>{new_library_text_line}</{param_XMLname}>\n'
+            # Finally, remove unneeded decimals (so that the param_ID's match original):
             new_library_text_line = new_library_text_line.replace('>,', '>').replace('.0,', ',')
 
-            # Change these parameters in the library file:
+            # Swap the new line for the old line in the updated library file:
             edit_xml_line(filepath=new_library_file, oldline=library_text_line, newline=new_library_text_line)
 
     # --- RUN SHETRAN PREPARE.EXE AND EDIT SHETRAN INPUT FILES ---
@@ -197,11 +206,11 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
     # --- TIDY UP ---
 
     # Save Library File and Discharge Files:
-    if not os.path.exists(Uncalibrated_Simulation_Folder + 'Optimisation_Outputs'):
-        os.makedirs(Uncalibrated_Simulation_Folder + 'Optimisation_Outputs')
-    shutil.copy2(new_library_file, f"{Uncalibrated_Simulation_Folder}Optimisation_Outputs/{temporary_LibraryFile_name}")
+    if not os.path.exists(Optimisation_output_folder):
+        os.makedirs(Optimisation_output_folder)
+    shutil.copy2(new_library_file, f"{Optimisation_output_folder}/{temporary_LibraryFile_name}")
     shutil.copy2(f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
-                 f"{Uncalibrated_Simulation_Folder}Optimisation_Outputs/output_{simulation_name}_discharge_sim_regulartimestep_No{counter}_{NSE}.txt")
+                 f"{Optimisation_output_folder}output_{simulation_name}_discharge_sim_regulartimestep_No{counter}_{NSE}.txt")
 
     # Save Statistics:
     with open(Optimisation_Tracker_path, 'a') as file:
@@ -227,15 +236,15 @@ with open(Optimisation_Tracker_path, "w") as c:
 
 # Create a study object and optimize:
 study = optuna.create_study(direction='maximize')  # minimize
-number_of_jobs = 30 if blade else 1
-study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=1500, n_jobs=number_of_jobs, show_progress_bar=True)
+number_of_jobs = 10 if blade else 1
+study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=60, n_jobs=number_of_jobs, show_progress_bar=True)
 
 # Print the best parameters:
 print('Best trial:')
-trial = study.best_trial
-print('Value: ', trial.value)
+optimisation_results = study.best_trial
+print('Value: ', optimisation_results.value)
 print('Params: ')
-for key, value in trial.params.items():
+for key, value in optimisation_results.params.items():
     print(f'    {key}: {value}')
 
 

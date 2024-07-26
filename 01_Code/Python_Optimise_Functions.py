@@ -492,7 +492,7 @@ def set_trial_parameters(name, lower, upper, original_value, trial):
     elif upper == lower:
         param = upper
     else:
-        param = round(trial.suggest_float(name, lower, upper), 3)
+        param = round(trial.suggest_float(name, lower, upper), 4)
 
     return str(param)
 
