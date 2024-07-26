@@ -122,36 +122,48 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
 
     # --- SAMPLE NEW SOIL PARAMETERS ---
 
+    # Create a dictionary with strings that can be used for subsetting the CSV tables and library file:
     parameter_details = {
-        # parameter string: [ID name, XML name]
+        # parameter string that is common in CSV table names: [XML/csv parameter ID name, XML group name]
         'Soil': ['Soil Number', 'SoilProperty'],
         'Veg':  ['Vegetation Type', 'VegetationDetail']
     }
 
-    # Check each group to see how many entries there are, and to get the numbers of each soil type:
-    soil_params = find_table_from_list(tables, table_names, 'Soil')
+    # Loop through the parameter groups (soils/vegetations) and change the parameters accordingly
+    for parameter_key, details in parameter_details.items():
 
-    # Get a list of the soils that need changing:
-    soil_numbers = soil_params['Soil Number'].unique()
+        # Extract the parameter details for the current group:
+        parameter_table = find_table_from_list(tables, table_names, parameter_key)
+        param_ID_column = details[0]
+        param_XMLname = details[1]
+        param_ID = parameter_table[param_ID_column]
+        param_bounds = parameter_table['Upper or Lower Bound']
 
-    for sn in soil_numbers:
-        library_text_line = [line for line in library_file_text if line.startswith(f'<SoilProperty>{sn},')][0]
-        library_text_values = re.sub(r'SoilProperty|[<>/\n]', '', library_text_line).split(',')
-        new_library_text_line = ''
-        for p in range(len(library_text_values)):
-            parameter = set_trial_parameters(
-                name=f"{soil_params.columns[p + 2].replace(' ', '_')}_{str(sn)}",
-                lower=soil_params[(soil_params['Soil Number'] == sn) & (soil_params['Upper or Lower Bound'] == 'Lower')][soil_params.columns[p+2]].values[0],
-                upper=soil_params[(soil_params['Soil Number'] == sn) & (soil_params['Upper or Lower Bound'] == 'Upper')][soil_params.columns[p+2]].values[0],
-                original_value=library_text_values[p],
-                trial=trial)
+        # Get a list of the soils that need changing:
+        soil_numbers = parameter_table[param_ID_column].unique()
 
-            new_library_text_line = ','.join([new_library_text_line, parameter])
-        # Add on the xml closer and remove unneeded decimals (so that the soil numbers match):
-        new_library_text_line = f'<SoilProperty>{new_library_text_line}</SoilProperty>\n'.replace('>,', '>').replace('.0,', ',')
 
-        # Change these parameters in the library file:
-        edit_xml_line(filepath=new_library_file, oldline=library_text_line, newline=new_library_text_line)
+        for sn in soil_numbers:
+            library_text_line = [line for line in library_file_text if line.startswith(f'<{param_XMLname}>{sn},')][0]
+            library_text_values = re.sub(rf'{param_XMLname}|[<>/\n]', '', library_text_line).split(',')
+            new_library_text_line = ''
+            for p in range(len(library_text_values)):
+                param_col = parameter_table.columns[p+2]
+                parameter = set_trial_parameters(
+                    name=f"{parameter_table.columns[p + 2].replace(' ', '_')}_{str(sn)}",
+                    lower=parameter_table[(param_ID == sn) & (param_bounds == 'Lower')][param_col].values[0],
+                    upper=parameter_table[(param_ID == sn) & (param_bounds == 'Upper')][param_col].values[0],
+                    original_value=library_text_values[p],
+                    trial=trial)
+
+                new_library_text_line = ','.join([new_library_text_line, parameter])
+
+            # Add on the xml parameter group names and remove unneeded decimals (so that the param_ID's match original):
+            new_library_text_line = f'<{param_XMLname}>{new_library_text_line}</{param_XMLname}>\n'
+            new_library_text_line = new_library_text_line.replace('>,', '>').replace('.0,', ',')
+
+            # Change these parameters in the library file:
+            edit_xml_line(filepath=new_library_file, oldline=library_text_line, newline=new_library_text_line)
 
     # --- RUN SHETRAN PREPARE.EXE AND EDIT SHETRAN INPUT FILES ---
 
