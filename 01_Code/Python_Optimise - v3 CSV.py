@@ -40,8 +40,8 @@ import time
 
 
 # --- SET PATHS ---
-root = 'O:/02_Simulations/Fortran Comparison/'
-# root = 'C:/BenSmith/'
+# root = 'O:/02_Simulations/Fortran Comparison/'
+root = 'C:/BenSmith/'
 
 # Set to True if you want to test parameter changes without running SHETRAN:
 run_as_test = False
@@ -207,8 +207,8 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
                                               bhbfilepath=f"{simulation_folder}input_{simulation_name}_bhb.txt",
                                               rundatafilepath=f"{simulation_folder}rundata_{simulation_name}.txt",
                                               bhb_times=["1980/01/01", "2080/12/30"],  # Set flow period if desired.
-                                              bhb_values=[mmPERday_to_cumecs(base_flow_parameter),
-                                                          mmPERday_to_cumecs(base_flow_parameter)])
+                                              bhb_values=[mmPERday_to_cumecs(float(base_flow_parameter)),
+                                                          mmPERday_to_cumecs(float(base_flow_parameter))])
 
         #  --- RUN SHETRAN SIMULATION ---
         os.chdir(software)  # For some reason SHETRAN often needs to be run from the software path!
