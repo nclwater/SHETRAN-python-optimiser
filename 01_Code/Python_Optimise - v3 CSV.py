@@ -40,8 +40,8 @@ import time
 
 
 # --- SET PATHS ---
-# root = 'O:/02_Simulations/Fortran Comparison/'
-root = 'C:/BenSmith/'
+root = 'O:/02_Simulations/Fortran Comparison/'
+# root = 'C:/BenSmith/'
 
 # Set to True if you want to test parameter changes without running SHETRAN:
 run_as_test = False
@@ -123,7 +123,7 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
     # Shorten the simulation to increase the speed of the optimisation:
     set_library_date(library_path=new_library_file, date="01/01/2000", start=False)
 
-    # --- SAMPLE NEW SOIL PARAMETERS ---
+    # --- SAMPLE NEW SOIL& VEGETATION PARAMETERS ---
 
     # Create a dictionary with strings that can be used for subsetting the CSV tables and library file:
     parameter_details = {
@@ -173,6 +173,7 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
             # Swap the new line for the old line in the updated library file:
             edit_xml_line(filepath=new_library_file, oldline=library_text_line, newline=new_library_text_line)
 
+
     # --- RUN SHETRAN PREPARE.EXE AND EDIT SHETRAN INPUT FILES ---
 
     if run_as_test:
@@ -187,6 +188,27 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
         vis_plan_filepath = f"{simulation_folder}input_{simulation_name}_visualisation_plan.txt"
         for n in [6, 5, 4, 3, 1]:
             visualisation_plan_remove_item(item_number=n, vis_file_in=vis_plan_filepath)
+
+        # --- ADD BASEFLOW BOUNDARY ---
+
+        # Find the table containing the baseflow data and create a baseflow parameter:
+        parameter_table = find_table_from_list(tables, table_names, 'Base')
+        base_flow_parameter = set_trial_parameters(
+            name="base_flow_boundary",  # mm/day, converted later to cumecs)
+            lower=parameter_table[parameter_table['Upper or Lower Bound'] == 'Lower']['Flow (mm/day)'].values[0],
+            upper=parameter_table[parameter_table['Upper or Lower Bound'] == 'Upper']['Flow (mm/day)'].values[0],
+            original_value='0',
+            trial=trial)
+
+        # Add the baseflow parameter to the simulation:
+        if base_flow_parameter != '0':
+            bhb_add_SHETRAN_baseflow_boundary(vsdfilepath=f"{simulation_folder}input_{simulation_name}_vsd.txt",
+                                              frdfilepath=f"{simulation_folder}input_{simulation_name}_frd.txt",
+                                              bhbfilepath=f"{simulation_folder}input_{simulation_name}_bhb.txt",
+                                              rundatafilepath=f"{simulation_folder}rundata_{simulation_name}.txt",
+                                              bhb_times=["1980/01/01", "2080/12/30"],  # Set flow period if desired.
+                                              bhb_values=[mmPERday_to_cumecs(base_flow_parameter),
+                                                          mmPERday_to_cumecs(base_flow_parameter)])
 
         #  --- RUN SHETRAN SIMULATION ---
         os.chdir(software)  # For some reason SHETRAN often needs to be run from the software path!
