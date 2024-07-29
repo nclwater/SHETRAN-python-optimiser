@@ -15,18 +15,19 @@ There is a yml file there and in the 01_Code folder that can be used for recreat
     2. conda env create --prefix C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise --file SHETRAN_Optimise_env_export.yml
 
 TODO:
+    - Set the script to load the recorded flows based on the path in the optimisation csv.
+    - Write code to do groundwater calibration and then test against Steve's.
+    - Make the first simulation be the original.
     - Build in a check that there is recorded data in the calibration period.
-    - Set additional calibration parameters:
-        - Baseflow.
+    - Consider changing initial starting water depth
     - Consider whether you should add a step/log argument into the trial for different parameters
-    - Make the first simulation be the original
     - Consider making a targeted optimiser where the mass balance affects the A/P or the baseflow boundary.
+    - Consider passing more arguments to the SHETRAN optimiser instead of hard coding them in the script.
+    - Consider writing a script that will generate the Python Optimise Parameters CSV file from a library file.
     - Make multi-objective optimisation: https://stackoverflow.com/questions/69071684/how-to-optimize-for-multiple-metrics-in-optuna
     - Improve visualisation after optimisation: https://www.kaggle.com/code/bextuychiev/no-bs-guide-to-hyperparameter-tuning-with-optuna
-    - Set the script to load the recorded flows based on the path in the optimisation csv.
-    - Consider passing more arguments to the SHETRAN optimiser instead of hard coding them in the script.
     - Find out whether you can output the study object for further investigation / future improvements.
-    - Consider writing a script that will generate the Python Optimise Parameters CSV file from a library file.
+    - Set it so that calibration and validation periods can be taken from the CSV.
 
 """
 
@@ -47,7 +48,8 @@ root = 'C:/BenSmith/'
 run_as_test = False
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
-Uncalibrated_Simulation_Folder = root + '1001_APM - PyCal/'
+Uncalibrated_Simulation_Folder = root + '1001_ACal - PyCal/'
+# Uncalibrated_Simulation_Folder = root + '1001_APM - PyCal/'
 Uncalibrated_LibraryFile_Name = '1001_LibraryFile.xml'
 
 # Path to build optimised simulation:
@@ -137,29 +139,35 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
 
         # Extract the parameter details for the current group:
         parameter_table = find_table_from_list(tables, table_names, parameter_key)
+        # Get the name of the ID column:
         param_ID_column = details[0]
+        # Get the name of the XML string that is used to identify the parameter (i.e. SoilProperty/VegetationDetail):
         param_XMLname = details[1]
-        param_ID = parameter_table[param_ID_column]
+        # Get the CSV column that holds the parameter's ID number (e.g. Veg/Soil Type numbers):
+        param_ID_col = parameter_table[param_ID_column]
+        # Get the CSV column that says whether it is an upper or lower bound:
         param_bounds = parameter_table['Upper or Lower Bound']
 
-        # Iterate through each of the XML lines (i.e. SoilProperties or VegetationDetails) that require changing:
-        for sn in parameter_table[param_ID_column].unique():
+        # Iterate through the parameters in the CSV file that require changing (SoilProperties or VegetationDetails) :
+        for parameter_ID in param_ID_col.unique():
 
             # Get the original library file line:
-            library_text_line = [line for line in library_file_text if line.startswith(f'<{param_XMLname}>{sn},')][0]
+            library_text_line = [line for line in library_file_text if line.startswith(f'<{param_XMLname}>{parameter_ID},')][0]
             # Extract the original parameter values:
-            library_text_values = re.sub(rf'{param_XMLname}|[<>/\n]', '', library_text_line).split(',')
+            library_text_values = re.sub(rf'{param_XMLname}|[<>/\n ]', '', library_text_line).split(',')
+            # Sometimes there is a ',' in the library file before <\VegetationDetail> that cause empty values, remove these:
+            library_text_values = [v for v in library_text_values if len(v) > 0]
             # Set up a new empty line:
             new_library_text_line = ''
             # Run through the parameters and swap them for new values if appropriate:
             for p in range(len(library_text_values)):
                 # Get the parameter column number:
-                param_col = parameter_table.columns[p+2]
+                param_col = p+2
                 # Generate a new parameter (or keep the old one)
                 parameter = set_trial_parameters(
-                    name=f"{parameter_table.columns[p + 2].replace(' ', '_')}_{str(sn)}",
-                    lower=parameter_table[(param_ID == sn) & (param_bounds == 'Lower')][param_col].values[0],
-                    upper=parameter_table[(param_ID == sn) & (param_bounds == 'Upper')][param_col].values[0],
+                    name=f"{parameter_table.columns[param_col].replace(' ', '_')}_{str(parameter_ID)}",
+                    lower=parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Lower')].values[0, param_col],
+                    upper=parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Upper')].values[0, param_col],
                     original_value=library_text_values[p],
                     trial=trial)
                 # Add the parameter to the new XML line we are building
@@ -261,8 +269,8 @@ with open(Optimisation_Tracker_path, "w") as c:
 
 # Create a study object and optimize:
 study = optuna.create_study(direction='maximize')  # minimize
-number_of_jobs = 2 if blade else 1
-study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=4, n_jobs=number_of_jobs, show_progress_bar=True)
+number_of_jobs = 10 if blade else 1
+study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=470, n_jobs=number_of_jobs, show_progress_bar=True)
 
 # Print the best parameters:
 print('Best trial:')
