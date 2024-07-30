@@ -15,7 +15,7 @@ There is a yml file there and in the 01_Code folder that can be used for recreat
     2. conda env create --prefix C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise --file SHETRAN_Optimise_env_export.yml
 
 TODO:
-    - Set the script to load the recorded flows based on the path in the optimisation csv.
+    - See if you can analyse the results from 1001 to make it better.
     - Write code to do groundwater calibration and then test against Steve's.
     - Make the first simulation be the original.
     - Build in a check that there is recorded data in the calibration period.
@@ -28,8 +28,10 @@ TODO:
     - Improve visualisation after optimisation: https://www.kaggle.com/code/bextuychiev/no-bs-guide-to-hyperparameter-tuning-with-optuna
     - Find out whether you can output the study object for further investigation / future improvements.
     - Set it so that calibration and validation periods can be taken from the CSV.
+    - You could make a column name checker.
 
 """
+import pandas as pd
 
 # --- IMPORT PACKAGES ---
 from Python_Optimise_Functions import *
@@ -41,15 +43,15 @@ import time
 
 
 # --- SET PATHS ---
-# root = 'O:/02_Simulations/Fortran Comparison/'
-root = 'C:/BenSmith/'
+root = 'O:/02_Simulations/Fortran Comparison/'
+# root = 'C:/BenSmith/'
 
 # Set to True if you want to test parameter changes without running SHETRAN:
-run_as_test = False
+run_as_test = True
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
-Uncalibrated_Simulation_Folder = root + '1001_ACal - PyCal/'
-# Uncalibrated_Simulation_Folder = root + '1001_APM - PyCal/'
+# Uncalibrated_Simulation_Folder = root + '1001_ACal - PyCal/'
+Uncalibrated_Simulation_Folder = root + '1001_APM - PyCal/'
 Uncalibrated_LibraryFile_Name = '1001_LibraryFile.xml'
 
 # Path to build optimised simulation:
@@ -75,8 +77,18 @@ tables, table_names, _ = read_multiple_tables_from_csv(optimisation_parameter_pa
 
 # --- LOAD IN THE RECORDED RIVER FLOW DATA ---
 data_params = find_table_from_list(tables, table_names, 'Data')
-flow_file_path = Uncalibrated_Simulation_Folder + data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'File Name'].values[0]
-target_flow = load_recorded_flow(flow_file_path)
+
+flow_file_path = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'Path'].values[0]
+flow_file_name = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'File Name'].values[0]
+flow_file_path = flow_file_path if len(flow_file_path) > 2 else Uncalibrated_Simulation_Folder
+target_flow = load_recorded_flow(os.path.join(flow_file_path, flow_file_name))
+
+# --- LOAD IN THE RECORDED GROUNDWATER LEVEL DATA ---
+level_file_name = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'File Name'].values[0]
+if len(level_file_name) > 0:
+    level_file_path = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Path'].values[0]
+    level_file_path = level_file_path if len(level_file_path) > 2 else Uncalibrated_Simulation_Folder
+    target_level = load_recorded_flow(os.path.join(level_file_path, level_file_name))
 
 
 # --- SET UP THE OBJECTIVE FUNCTION FOR OPTIMISING --- I.E. THE SHETRAN SIMULATIONS ---
@@ -270,7 +282,7 @@ with open(Optimisation_Tracker_path, "w") as c:
 # Create a study object and optimize:
 study = optuna.create_study(direction='maximize')  # minimize
 number_of_jobs = 10 if blade else 1
-study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=470, n_jobs=number_of_jobs, show_progress_bar=True)
+study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=5, n_jobs=number_of_jobs, show_progress_bar=True)
 
 # Print the best parameters:
 print('Best trial:')
@@ -279,6 +291,16 @@ print('Value: ', optimisation_results.value)
 print('Params: ')
 for key, value in optimisation_results.params.items():
     print(f'    {key}: {value}')
+
+
+# Write a optimisation report:
+completed_trials = study.trials
+report = pd.DataFrame(columns=['Iteration'] + list(completed_trials[0].params.keys()) + ['Performance'])
+for iteration in range(len(completed_trials)):
+    line = completed_trials[iteration].params.values()
+    line = [round(x, 3) for x in line]
+    report.loc[iteration] = [completed_trials[iteration].number+1] + line + [completed_trials[iteration].value]
+report.to_csv(Uncalibrated_Simulation_Folder + 'Optimisation Report.csv', index=False)
 
 
 # --- SPARE CODE ---
