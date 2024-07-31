@@ -6,4 +6,4 @@ from Python_Optimise_Functions import *
 
 root = 'S:/02 - Python Optimiser/02_Simulations/'
 p = root + 'Fortran Comparison/33029_AMP - PyCal - SW Calibration/33029_LibraryFile.xml'
-library_file_text = read_library_file(p)
+build_parameter_optimisation_file(p)

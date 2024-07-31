@@ -511,6 +511,9 @@ def read_library_file(lib_path):
 
 
 def build_parameter_optimisation_file(library_file_path):
+
+    library_file_text = read_library_file(library_file_path)
+
     output_path = library_file_path.split('Lib')[0] + 'Optimise_Parameters.csv'
 
     # Extract the important bits and write to a csv:
@@ -531,9 +534,9 @@ def build_parameter_optimisation_file(library_file_path):
                 continue
             else:
                 file.write(
-                    f"<SoilProperty>Upper,{soil_parts[0]},{soil_parts[1]},-9999,-9999,-9999,-9999,-9999,-9999,-\n")
+                    f"<SoilProperty>,Upper,{soil_parts[0]},{soil_parts[1]},-9999,-9999,-9999,-9999,-9999,-\n")
                 file.write(
-                    f"<SoilProperty>Lower,{soil_parts[0]},{soil_parts[1]},-9999,-9999,-9999,-9999,-9999,-9999,-\n")
+                    f"<SoilProperty>,Lower,{soil_parts[0]},{soil_parts[1]},-9999,-9999,-9999,-9999,-9999,-\n")
 
         # Vegetation
         file.write(
