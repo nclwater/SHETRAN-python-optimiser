@@ -15,7 +15,7 @@ There is a yml file there and in the 01_Code folder that can be used for recreat
     2. conda env create --prefix C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise --file SHETRAN_Optimise_env_export.yml
 
 TODO:
-    - See if you can analyse the results from 1001 to make it better.
+    - Analyse the results from 1001 to make it better.
     - Write code to do groundwater calibration and then test against Steve's.
     - Make the first simulation be the original.
     - Build in a check that there is recorded data in the calibration period.
@@ -23,15 +23,14 @@ TODO:
     - Consider whether you should add a step/log argument into the trial for different parameters
     - Consider making a targeted optimiser where the mass balance affects the A/P or the baseflow boundary.
     - Consider passing more arguments to the SHETRAN optimiser instead of hard coding them in the script.
-    - Consider writing a script that will generate the Python Optimise Parameters CSV file from a library file.
     - Make multi-objective optimisation: https://stackoverflow.com/questions/69071684/how-to-optimize-for-multiple-metrics-in-optuna
     - Improve visualisation after optimisation: https://www.kaggle.com/code/bextuychiev/no-bs-guide-to-hyperparameter-tuning-with-optuna
     - Find out whether you can output the study object for further investigation / future improvements.
     - Set it so that calibration and validation periods can be taken from the CSV.
     - You could make a column name checker.
+    - Take simulated groundwater start date from library file.
 
 """
-import pandas as pd
 
 # --- IMPORT PACKAGES ---
 from Python_Optimise_Functions import *
@@ -40,25 +39,28 @@ import re
 import optuna  # https://optuna.readthedocs.io/en/stable/installation.html
 import random
 import time
-
+import pandas as pd
 
 # --- SET PATHS ---
-root = 'O:/02_Simulations/Fortran Comparison/'
-# root = 'C:/BenSmith/'
+# root = 'O:/02_Simulations/Fortran Comparison/'
+root = 'C:/BenSmith/'
 
 # Set to True if you want to test parameter changes without running SHETRAN:
-run_as_test = True
+run_as_test = False
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
 # Uncalibrated_Simulation_Folder = root + '1001_ACal - PyCal/'
-Uncalibrated_Simulation_Folder = root + '1001_APM - PyCal/'
-Uncalibrated_LibraryFile_Name = '1001_LibraryFile.xml'
+# Uncalibrated_Simulation_Folder = root + '1001_APM - PyCal/'
+Uncalibrated_Simulation_Folder = root + '33029_AMP - PyCal - SW Calibration/'
 
 # Path to build optimised simulation:
-simulation_name = "1001"
+simulation_name = "33029"
+
+# Set Library File Name
+Uncalibrated_LibraryFile_Name = f'{simulation_name}_LibraryFile.xml'
 
 # Set the file path to the CSV containing the optimisation parameters:
-optimisation_parameter_path = Uncalibrated_Simulation_Folder + "Python Optimise Parameters.csv"
+optimisation_parameter_path = f'{Uncalibrated_Simulation_Folder}{simulation_name}_Optimise_Parameters.csv'
 
 # Get the location of the SHETRAN executables. This depends on whether you're running on your laptop or Blade 1:
 blade = True if 'CEG-B0' in os.environ['COMPUTERNAME'] else False
@@ -70,10 +72,8 @@ Optimisation_Tracker_path = Uncalibrated_Simulation_Folder + "00_Optimisation_Tr
 # Set a path for a folder to hold the optimisation outputs:
 Optimisation_output_folder = Uncalibrated_Simulation_Folder + 'Optimisation_Outputs/'
 
-
 # ---  LOAD IN THE OPTIMISATION CSV ---
 tables, table_names, _ = read_multiple_tables_from_csv(optimisation_parameter_path)
-
 
 # --- LOAD IN THE RECORDED RIVER FLOW DATA ---
 data_params = find_table_from_list(tables, table_names, 'Data')
@@ -93,7 +93,6 @@ if len(level_file_name) > 0:
 
 # --- SET UP THE OBJECTIVE FUNCTION FOR OPTIMISING --- I.E. THE SHETRAN SIMULATIONS ---
 def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
-
     # --- SET UP THE TRIAL SIMULATION ---
 
     # If running on the Blade, set the optimiser to run in parallel:
@@ -126,8 +125,7 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
         counter = 0 if counter == 'Run' else int(counter) + 1
 
     # Read in the original library file text:
-    with open(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name), 'r') as file:
-        library_file_text = file.readlines()
+    library_file_text = read_library_file(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name))
 
     # Create a library file that will be used in this run of the optimisation:
     temporary_LibraryFile_name = Uncalibrated_LibraryFile_Name.split(".")[0] + "_opt_" + str(counter) + ".xml"
@@ -143,7 +141,7 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
     parameter_details = {
         # parameter string that is common in CSV table names: [XML/csv parameter ID name, XML group name]
         'Soil': ['Soil Number', 'SoilProperty'],
-        'Veg':  ['Veg Type #', 'VegetationDetail']
+        'Veg': ['Veg Type #', 'VegetationDetail']
     }
 
     # Loop through the parameter groups (soils/vegetation) and change the parameters accordingly
@@ -174,14 +172,40 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
             # Run through the parameters and swap them for new values if appropriate:
             for p in range(len(library_text_values)):
                 # Get the parameter column number:
-                param_col = p+2
+                param_col = p + 2
+
+                # Get the parameter bounds and determine the best method for choosing value:
+                p_lo = parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Lower')].values[0, param_col]
+                p_up = parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Upper')].values[0, param_col]
+
+                # Convert to floats
+                lo_float = convert_to_float(p_lo)
+                up_float = convert_to_float(p_up)
+                # Only run the following if we are using numbers and not strings
+                if type(lo_float) == str:  # (i.e. soil names)
+                    m_step = None
+                    m_log = False
+                else:
+                    # Set the step to be used in the parameter selection:
+                    if lo_float == 0:
+                        # e.g. 0-10, 0-100
+                        m_step = round(up_float / 20, 4)
+                        m_log = False
+                    elif (up_float / lo_float >= 100) and (lo_float <= 1):
+                        # e.g 0.01-1 or 0.1-10
+                        m_step = None
+                        m_log = True
+                    else:
+                        # e.g. 5-25, 0.1-1
+                        m_step = round((up_float - lo_float) / 20, 4)
+                        m_log = False
+
                 # Generate a new parameter (or keep the old one)
                 parameter = set_trial_parameters(
                     name=f"{parameter_table.columns[param_col].replace(' ', '_')}_{str(parameter_ID)}",
-                    lower=parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Lower')].values[0, param_col],
-                    upper=parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Upper')].values[0, param_col],
-                    original_value=library_text_values[p],
-                    trial=trial)
+                    lower=p_lo, upper=p_up, original_value=library_text_values[p],
+                    trial=trial, method_step=m_step, method_log=m_log)
+
                 # Add the parameter to the new XML line we are building
                 new_library_text_line = ','.join([new_library_text_line, parameter])
 
@@ -193,11 +217,15 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
             # Swap the new line for the old line in the updated library file:
             edit_xml_line(filepath=new_library_file, oldline=library_text_line, newline=new_library_text_line)
 
-
     # --- RUN SHETRAN PREPARE.EXE AND EDIT SHETRAN INPUT FILES ---
 
     if run_as_test:
-        return random.randint(3, 9)
+        obj = random.randint(3, 9)
+        # Save Statistics:
+        with open(Optimisation_Tracker_path, 'a') as file:
+            file.write(f"{counter},{obj},{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())}\n")
+
+        return obj
 
     else:
 
@@ -208,6 +236,14 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
         vis_plan_filepath = f"{simulation_folder}input_{simulation_name}_visualisation_plan.txt"
         for n in [6, 5, 4, 3, 1]:
             visualisation_plan_remove_item(item_number=n, vis_file_in=vis_plan_filepath)
+        visualisation_plan_swap_line(old_line="GRID_OR_LIST_NO^7 : TIMES^8 : ENDITEM",
+                                     new_line="GRID_OR_LIST_NO^7 : TIMES^9 : ENDITEM",
+                                     file_in=vis_plan_filepath)
+        visualisation_plan_swap_line(
+            old_line="NUMBER^1 : NAME^ph_depth : BASIS^grid_as_grid : SCOPE^squares :  EXTRA_DIMENSIONS^none",
+            new_line="NUMBER^1 : NAME^ph_depth : BASIS^grid_as_list : SCOPE^squares :  EXTRA_DIMENSIONS^none",
+            file_in=vis_plan_filepath)
+
 
         # --- ADD BASEFLOW BOUNDARY ---
 
@@ -239,12 +275,25 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
 
         # --- GENERATE OBJECTIVE FUNCTION VALUES ---
         if successful_simulation:
+            # Load in the simulated river flow and calculate statistics:
             sim_flow = load_shetran_regular_discharge(
                 f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt", st="01/01/1980")
             p = obj_functions(recorded_discharge=target_flow, simulated_discharge=sim_flow,
-                              period=["1996-01-01", "2000-01-01"])
+                              period=["1990-01-01", "2000-01-01"])
             NSE = p['NSE'][0]
             KGE = p["KGE"][0]
+
+            # Load in the simulated groundwater level:
+            if len(level_file_name) > 0:
+                gwl = load_shetran_h5(
+                    h5_path=f'{simulation_folder}output_{simulation_name}_shegraph.h5',
+                    element_number=int(data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]),
+                    h5_variable='  1 ph_depth', start_date="01/01/1980")
+
+                gw_obj = obj_functions(recorded_discharge=target_flow, simulated_discharge=sim_flow,
+                                       period=["1983-01-01", "1986-01-01"])
+                RMSE = gw_obj["RMSE"][0]
+
         else:
             NSE = -100
             KGE = -100
@@ -254,9 +303,10 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
         # Save Library File and Discharge Files:
         if not os.path.exists(Optimisation_output_folder):
             os.makedirs(Optimisation_output_folder)
-        shutil.copy2(new_library_file, f"{Optimisation_output_folder}/{temporary_LibraryFile_name}")
+        shutil.copy2(new_library_file, os.path.join(Optimisation_output_folder, temporary_LibraryFile_name))
         shutil.copy2(f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
-                     f"{Optimisation_output_folder}output_{simulation_name}_discharge_sim_regulartimestep_No{counter}_{NSE}.txt")
+                     os.path.join(Optimisation_output_folder,
+                                  f'output_{simulation_name}_discharge_sim_regulartimestep_No{counter}_{NSE}.txt'))
 
         # Save Statistics:
         with open(Optimisation_Tracker_path, 'a') as file:
@@ -281,8 +331,8 @@ with open(Optimisation_Tracker_path, "w") as c:
 
 # Create a study object and optimize:
 study = optuna.create_study(direction='maximize')  # minimize
-number_of_jobs = 10 if blade else 1
-study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=5, n_jobs=number_of_jobs, show_progress_bar=True)
+number_of_jobs = 25 if blade else 1
+study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=450, n_jobs=number_of_jobs, show_progress_bar=True)
 
 # Print the best parameters:
 print('Best trial:')
@@ -292,20 +342,12 @@ print('Params: ')
 for key, value in optimisation_results.params.items():
     print(f'    {key}: {value}')
 
-
 # Write a optimisation report:
 completed_trials = study.trials
 report = pd.DataFrame(columns=['Iteration'] + list(completed_trials[0].params.keys()) + ['Performance'])
 for iteration in range(len(completed_trials)):
     line = completed_trials[iteration].params.values()
-    line = [round(x, 3) for x in line]
-    report.loc[iteration] = [completed_trials[iteration].number+1] + line + [completed_trials[iteration].value]
+    line = [round(x, 4) for x in line]
+    report.loc[iteration] = [completed_trials[iteration].number + 1] + line + [completed_trials[iteration].value]
 report.to_csv(Uncalibrated_Simulation_Folder + 'Optimisation Report.csv', index=False)
 
-
-# --- SPARE CODE ---
-# # Build simulation (based on Original LibraryFile) in a new folder:
-# if not os.path.exists(root + '1001_APM - PyCal'):
-#     os.makedirs(root + '1001_APM - PyCal')
-# copy_library_inputs(library_filepath=Uncalibrated_Simulation_Folder + Uncalibrated_LibraryFile_Name,
-#                     new_folder=root + '1001_APM - PyCal')
