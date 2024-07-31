@@ -9,6 +9,7 @@ import pandas as pd
 import h5py
 import subprocess
 from subprocess import Popen, PIPE, STDOUT
+import re
 
 
 # --- Define Functions ---
@@ -478,7 +479,7 @@ def convert_to_float(value):
         return value
 
 
-def set_trial_parameters(name, lower, upper, original_value, trial):
+def set_trial_parameters(name, lower, upper, original_value, trial, method_step=None, method_log=False):
     lower = convert_to_float(lower)
     upper = convert_to_float(upper)
 
@@ -492,7 +493,7 @@ def set_trial_parameters(name, lower, upper, original_value, trial):
     elif upper == lower:
         param = upper
     else:
-        param = round(trial.suggest_float(name, lower, upper), 4)
+        param = round(trial.suggest_float(name, lower, upper, step=method_step, log=method_log), 4)
 
     return str(param)
 
@@ -502,3 +503,59 @@ def find_table_from_list(table_list, table_names, table_identifier):
         if table_identifier.lower() in table_names[x]:
             table = table_list[x]
     return table
+
+
+def read_library_file(lib_path):
+    with open(lib_path, 'r') as file:
+        return file.readlines()
+
+
+def build_parameter_optimisation_file(library_file_path):
+    output_path = library_file_path.split('Lib')[0] + 'Optimise_Parameters.csv'
+
+    # Extract the important bits and write to a csv:
+    with open(output_path, "w") as file:
+        file.write('Optimisation Parameter File\n')
+        file.write(
+            '>CALIBRATION DATA,Path,File Name,Calibration Start Row,Calibration End Row,Validation Start Row,Validation End Row,Calibration Element Number (0 for outlet)\n')
+        file.write('Flow Data,,,,,,,0\n')
+        file.write('Level Data,,,,,,,\n')
+
+        # Soils
+        file.write(
+            '>SOIL OPTIMISATION ---,Upper or Lower Bound,Soil Number,Soil Type,Saturated Water Content,Residual Water Content,Saturated Conductivity (m/day),vanGenuchten- alpha (cm-1),vanGenuchten-n,Notes\n')
+        soils = [line for line in library_file_text if line.startswith(f'<SoilProperty>')]
+        for soil in soils:
+            soil_parts = re.sub(r'SoilProperty|[<>/\n ]', '', soil).split(',')
+            if 'Soil' in soil_parts[0]:
+                continue
+            else:
+                file.write(
+                    f"<SoilProperty>Upper,{soil_parts[0]},{soil_parts[1]},-9999,-9999,-9999,-9999,-9999,-9999,-\n")
+                file.write(
+                    f"<SoilProperty>Lower,{soil_parts[0]},{soil_parts[1]},-9999,-9999,-9999,-9999,-9999,-9999,-\n")
+
+        # Vegetation
+        file.write(
+            '>VEGETATION OPTIMISATION ---,Upper or Lower Bound,Veg Type #,Vegetation Type,Canopy Storage Capacity (mm),Leaf area Index,Maximum rooting depth(m),AE/PE at field capacity,Strickler overland flow coefficient,Notes\n')
+        veg_lines = [line for line in library_file_text if line.startswith(f'<VegetationDetail>')]
+        for veg in veg_lines:
+            veg_parts = re.sub(r'VegetationDetail|[<>/\n ]', '', veg).split(',')
+            if 'Veg' in veg_parts[0]:
+                continue
+            else:
+                file.write(f"VegetationDetail,Upper,{veg_parts[0]},{veg_parts[1]},-9999,-9999,-9999,-9999,-9999,-\n")
+                file.write(f"VegetationDetail,Lower,{veg_parts[0]},{veg_parts[1]},-9999,-9999,-9999,-9999,-9999,-\n")
+
+        # Base Flow Boundary:
+        file.write('>BASE FLOW BOUNDARY,Upper or Lower Bound,Flow (mm/day),Notes\n')
+        file.write('Base Flow Boundary,Upper,-9999,-\n')
+        file.write('Base Flow Boundary,Lower,-9999,-\n')
+
+        # Objective Functions:
+        file.write('>OBJECTIVE FUNCTIONS,Percentage Weighting\n')
+        file.write('NSE,100\n')
+        file.write('KGE,0\n')
+        file.write('RMSE,0\n')
+        file.write('Peasons Coefficient,0\n')
+
