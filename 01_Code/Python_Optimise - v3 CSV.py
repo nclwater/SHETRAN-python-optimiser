@@ -20,7 +20,6 @@ TODO:
     - Make the first simulation be the original.
     - Build in a check that there is recorded data in the calibration period.
     - Consider changing initial starting water depth
-    - Consider whether you should add a step/log argument into the trial for different parameters
     - Consider making a targeted optimiser where the mass balance affects the A/P or the baseflow boundary.
     - Consider passing more arguments to the SHETRAN optimiser instead of hard coding them in the script.
     - Make multi-objective optimisation: https://stackoverflow.com/questions/69071684/how-to-optimize-for-multiple-metrics-in-optuna
@@ -29,6 +28,7 @@ TODO:
     - Set it so that calibration and validation periods can be taken from the CSV.
     - You could make a column name checker.
     - Take simulated groundwater start date from library file.
+    - Think of a way of tracking run ID with trial number.
 
 """
 
@@ -42,11 +42,11 @@ import time
 import pandas as pd
 
 # --- SET PATHS ---
-# root = 'O:/02_Simulations/Fortran Comparison/'
-root = 'C:/BenSmith/'
+root = 'O:/02_Simulations/Fortran Comparison/'
+# root = 'C:/BenSmith/'
 
 # Set to True if you want to test parameter changes without running SHETRAN:
-run_as_test = False
+run_as_test = True
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
 # Uncalibrated_Simulation_Folder = root + '1001_ACal - PyCal/'
@@ -313,7 +313,7 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial):
             file.write(f"{counter},{NSE},{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())}\n")
 
         # Print statistics to console:
-        print(f"{counter}, {NSE}")
+        print(f"{counter},{NSE},{trial.report()}")
 
         # Remove the simulation folder if running in parallel
         if blade:
@@ -332,7 +332,7 @@ with open(Optimisation_Tracker_path, "w") as c:
 # Create a study object and optimize:
 study = optuna.create_study(direction='maximize')  # minimize
 number_of_jobs = 25 if blade else 1
-study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=450, n_jobs=number_of_jobs, show_progress_bar=True)
+study.optimize(objective_SHETRAN_CSVoptimiser, n_trials=5, n_jobs=number_of_jobs, show_progress_bar=True)
 
 # Print the best parameters:
 print('Best trial:')
