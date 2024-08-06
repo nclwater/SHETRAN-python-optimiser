@@ -5,6 +5,7 @@ from datetime import datetime
 from datetime import timedelta
 import shutil
 import hydroeval as he  # pip install hydroeval from inside a conda prompt
+from scipy.stats import pearsonr
 import pandas as pd
 import h5py
 import subprocess
@@ -23,6 +24,19 @@ def load_recorded_flow(flow_path):
     flow.set_index('Date', inplace=True)
     flow['Flow'][flow['Flow'] < 0] = np.nan
     return flow
+
+def load_recorded_level(level_path):
+    levels = pd.read_csv(level_path, parse_dates=[0], dayfirst=True, skiprows=1, header=None)
+    levels.columns = ['Date', 'Level']
+    levels.set_index('Date', inplace=True)
+    return levels
+
+
+def min_max_normalise_levels(series):
+    return (series - series.min()) / (series.max() - series.min())
+
+def min_max_normalise_levels_on_other(series, series_to_normalise_against):
+    return (series - series_to_normalise_against.min().values) / (series_to_normalise_against.max().values - series_to_normalise_against.min().values)
 
 
 def load_shetran_regular_discharge(flow_path, st=None):
@@ -65,36 +79,36 @@ def load_shetran_h5(h5_path, element_number, h5_variable=None, start_date='01/01
 
         # Select only the element of interest:
         if "ph_depth" in h5_variable:
-            # This grid does not contain the rivers, so the element number if too big. We need to work out the
+            # This grid does not contain the rivers, so the element number is too big. We need to work out the
             # element number relative to the end of the list (rather than the start).
             max_element_number = np.max(hf["CATCHMENT_SPREADSHEETS"]["SV4_numbering"][:])
             inverse_element_number = max_element_number - element_number
             python_element = h5_values.shape[0] - inverse_element_number
-            h5_flow = h5_values[python_element - 1, :]  # element_number is one higher than the python index
+            h5_timeseries = h5_values[python_element - 1, :]  # element_number is one higher than the python index
 
         else:
-            h5_flows = h5_values[element_number - 1, :, :]  # element_number is one higher than the python index
+            h5_timeseries = h5_values[element_number - 1, :, :]  # element_number is one higher than the python index
 
             # Find the main flow direction (i.e. the largest row of largest flows):
-            direction = np.argmax(abs(h5_flows.sum(
+            direction = np.argmax(abs(h5_timeseries.sum(
                 axis=1)))  # (The axis=1 sums each row to a single number, producing a 1D array of sums, and then, argmax finds the index of the largest sum)
 
             # Subset to only the main flow direction: (SHETRAN flows have 4 rows (S,W,N,E - maybe in different order)
-            h5_flow = abs(h5_flows[direction, :])
+            h5_timeseries = abs(h5_timeseries[direction, :])
 
         # Convert the hours into a date:
         start_date = datetime.strptime(start_date, '%d/%m/%Y').date()
         h5_dates = [start_date + timedelta(hours=int(t)) for t in h5_time]
 
         # Convert into dataframe:
-        df = pd.DataFrame({'date': h5_dates, 'flow': h5_flow})
+        df = pd.DataFrame({'date': h5_dates, 'value': h5_timeseries})
         df.set_index('date', inplace=True)
 
         return df
 
 
 # --- CALCULATE OBJECTIVE FUNCTIONS ---
-def obj_functions(recorded_discharge, simulated_discharge, period: list = None):
+def obj_functions(recorded_discharge, simulated_discharge, return_flows=False, period: list = None):
     #     """
     #     Notes:
     #     - Assumes daily flow data, can be altered within function.
@@ -121,16 +135,21 @@ def obj_functions(recorded_discharge, simulated_discharge, period: list = None):
             flows = flows[(flows.index >= period[0]) & (flows.index <= period[1])]
 
     # Calculate the objective function:
-    rec, sim = flows.columns
-    performance_df = {"NSE": np.round(he.evaluator(he.nse, flows[rec], flows[sim]), 2),
-                      "RMSE": np.round(he.evaluator(he.rmse, flows[rec], flows[sim]), 2),
-                      "KGE": np.round(he.evaluator(he.kge, flows[rec], flows[sim])[0], 2),
-                      "KGE_r": np.round(he.evaluator(he.kge, flows[rec], flows[sim])[1], 2),
-                      "KGE_a": np.round(he.evaluator(he.kge, flows[rec], flows[sim])[2], 2),
-                      "KGE_B": np.round(he.evaluator(he.kge, flows[rec], flows[sim])[3], 2),
-                      "PBias": np.round(he.evaluator(he.pbias, flows[rec], flows[sim]), 2),
+    # rec, sim = flows.columns
+    flows.columns = ['rec', 'sim']
+    performance_df = {"NSE": np.round(he.evaluator(he.nse, flows['rec'], flows['sim']), 2),
+                      "RMSE": np.round(he.evaluator(he.rmse, flows['rec'], flows['sim']), 2),
+                      "KGE": np.round(he.evaluator(he.kge, flows['rec'], flows['sim'])[0], 2),
+                      "KGE_r": np.round(he.evaluator(he.kge, flows['rec'], flows['sim'])[1], 2),
+                      "KGE_a": np.round(he.evaluator(he.kge, flows['rec'], flows['sim'])[2], 2),
+                      "KGE_B": np.round(he.evaluator(he.kge, flows['rec'], flows['sim'])[3], 2),
+                      "PBias": np.round(he.evaluator(he.pbias, flows['rec'], flows['sim']), 2),
+                      'Pearsonsr': np.round(pearsonr(flows['rec'], flows['sim']),2)
                       # "Flows": flows
                       }
+
+    if return_flows:
+        performance_df["Flows"] = flows
 
     return performance_df
 
@@ -520,7 +539,7 @@ def build_parameter_optimisation_file(library_file_path):
     with open(output_path, "w") as file:
         file.write('Optimisation Parameter File\n')
         file.write(
-            '>CALIBRATION DATA,Path,File Name,Calibration Start Row,Calibration End Row,Validation Start Row,Validation End Row,Calibration Element Number (0 for outlet)\n')
+            '>CALIBRATION DATA,Path,File Name,Calibration Start Row,Calibration End Row,Validation Start Row,Validation End Row,Calibration Element Number\n')
         file.write('Flow Data,,,,,,,0\n')
         file.write('Level Data,,,,,,,\n')
 
