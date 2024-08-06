@@ -28,7 +28,6 @@ TODO:
     - Set it so that calibration and validation periods can be taken from the CSV.
     - You could make a column name checker.
     - Take simulated groundwater start date from library file.
-    - Think of a way of tracking run ID with trial number.
 
 """
 
@@ -413,11 +412,19 @@ for key, value in optimisation_results.params.items():
 
 # Write a optimisation report:
 completed_trials = study.trials
-report = pd.DataFrame(columns=['Iteration'] + list(completed_trials[0].params.keys()) + ['Performance'])
+
+# Get a list of the parameters used in the trials:
+parameters_optimised = []
+for t in completed_trials:
+    parameters_optimised.extend(t.params.keys())
+parameters_optimised = sorted(list(set(parameters_optimised)))
+
+report = pd.DataFrame(columns=['Iteration'] + parameters_optimised + ['Performance'])
 for iteration in range(len(completed_trials)):
-    line = completed_trials[iteration].params.values()
-    line = [round(x, 4) for x in line]
-    report.loc[iteration] = [completed_trials[iteration].number + 1] + line + [completed_trials[iteration].value]
+    report.loc[iteration, 'Iteration'] = completed_trials[iteration].number  # ID
+    report.loc[iteration, 'Performance'] = completed_trials[iteration].value  # Performance
+    for k, v in completed_trials[iteration].params.items():  # Parameter values
+        report.loc[iteration, k] = v
 report.to_csv(Optimisation_output_folder + 'Optimisation Report.csv', index=False)
 
 
