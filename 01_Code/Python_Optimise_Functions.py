@@ -581,3 +581,20 @@ def build_parameter_optimisation_file(library_file_path):
         file.write('RMSE,0\n')
         file.write('Peasons Coefficient,0\n')
 
+def build_optimisation_report(completed_trials):
+    # Get a list of the parameters used in the trials:
+    parameters_optimised = []
+    for t in completed_trials:
+        parameters_optimised.extend(t.params.keys())
+    parameters_optimised = sorted(list(set(parameters_optimised)))
+
+    # Build and fill an empty dataframe to hold the information:
+    report = pd.DataFrame(columns=['Iteration'] + parameters_optimised + ['Performance'])
+    for iteration in range(len(completed_trials)):
+        report.loc[iteration, 'Iteration'] = completed_trials[iteration].number  # ID
+        report.loc[iteration, 'Performance'] = completed_trials[iteration].value  # Performance
+        for k, v in completed_trials[iteration].params.items():  # Parameter values
+            report.loc[iteration, k] = round(v, 4)
+
+    return report
+
