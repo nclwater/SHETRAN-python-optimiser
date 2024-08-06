@@ -37,16 +37,14 @@ import os
 import re
 import optuna  # https://optuna.readthedocs.io/en/stable/installation.html
 from functools import partial
-import random
-import time
 import pandas as pd
 
 # --- SET PATHS ---
-root = 'O:/02_Simulations/Fortran Comparison/'
-# root = 'C:/BenSmith/'
+# root = 'O:/02_Simulations/Fortran Comparison/'
+root = 'C:/BenSmith/'
 
 # Set to True if you want to test parameter changes without running SHETRAN:
-run_as_test = True
+run_as_test = False
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
 # Uncalibrated_Simulation_Folder = root + '1001_ACal - PyCal/'
@@ -400,7 +398,7 @@ study_parameters = partial(objective_SHETRAN_CSVoptimiser, optimise_level=True, 
 study.optimize(study_parameters, n_trials=5, n_jobs=number_of_jobs, show_progress_bar=True)
 # 2. Now optimise the surface water:
 study_parameters = partial(objective_SHETRAN_CSVoptimiser, optimise_level=False, optimise_flow=True)
-study.optimize(study_parameters, n_trials=1, n_jobs=number_of_jobs, show_progress_bar=True)
+study.optimize(study_parameters, n_trials=5, n_jobs=number_of_jobs, show_progress_bar=True)
 
 # Print the best parameters:
 print('Best trial:')
@@ -424,8 +422,6 @@ for iteration in range(len(completed_trials)):
     report.loc[iteration, 'Iteration'] = completed_trials[iteration].number  # ID
     report.loc[iteration, 'Performance'] = completed_trials[iteration].value  # Performance
     for k, v in completed_trials[iteration].params.items():  # Parameter values
-        report.loc[iteration, k] = v
+        report.loc[iteration, k] = round(v,4)
 report.to_csv(Optimisation_output_folder + 'Optimisation Report.csv', index=False)
-
-
 
