@@ -23,6 +23,7 @@ TODO:
     - Consider making a targeted optimiser where the mass balance affects the A/P or the baseflow boundary.
     - Consider passing more arguments to the SHETRAN optimiser instead of hard coding them in the script.
     - Make multi-objective optimisation: https://stackoverflow.com/questions/69071684/how-to-optimize-for-multiple-metrics-in-optuna
+        - You can use 'directions', to change multi objective directions.
     - Improve visualisation after optimisation: https://www.kaggle.com/code/bextuychiev/no-bs-guide-to-hyperparameter-tuning-with-optuna
     - Find out whether you can output the study object for further investigation / future improvements.
     - Set it so that calibration and validation periods can be taken from the CSV.
@@ -271,7 +272,7 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial, optimise_level=False, op
 
     if run_as_test:
         NSE = -100
-        RMSE = -100
+        RMSE = 100
         PSC = -100
 
         # obj = random.randint(3, 9)
@@ -334,15 +335,14 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial, optimise_level=False, op
                     #     simulated_discharge=min_max_normalise_levels_on_other(gwl.loc[d1:d2], target_level.loc[d1:d2]),
                     #     period=[d1, d2], return_flows=True)
 
-                    # To keep the optimiser always trying to increase values, use 1-RMSE:
-                    RMSE = 1-Level_obj["RMSE"][0]
+                    RMSE = Level_obj["RMSE"][0]
                     PSC = Level_obj['Pearsonsr'][0]
 
                     Level_obj['Flows'].to_csv(f'{Optimisation_output_folder}{simulation_name}_GWL_{str(counter)}.csv')
 
         else:
             NSE = -100
-            RMSE = -100
+            RMSE = 100
             PSC = -100
 
         obj_out = f'{NSE},{RMSE},{PSC}'
@@ -363,8 +363,8 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial, optimise_level=False, op
         print(f"{counter},{obj_out},{trial.number}")
 
         # Remove the simulation folder if running in parallel
-        # if blade:
-            # shutil.rmtree(simulation_folder)
+        if blade:
+            shutil.rmtree(simulation_folder)
 
     # Return objective function to optimise:
     if optimise_level & optimise_flow:
@@ -403,10 +403,10 @@ number_of_jobs = 20 if blade else 1
 # --- DEFAULT OPTIMISER :
 
 # Create Study:
-study = optuna.create_study(direction='maximize')
+study = optuna.create_study(direction='minimize')
 # 1. Get the groundwater in the right region by optimising subsurface (baseflow boundary / saturated conductivity):
 study_parameters = partial(objective_SHETRAN_CSVoptimiser, optimise_level=True, optimise_flow=False)
-study.optimize(study_parameters, n_trials=20, n_jobs=number_of_jobs, show_progress_bar=True)
+study.optimize(study_parameters, n_trials=500, n_jobs=number_of_jobs, show_progress_bar=True)
 # # 2. Now optimise the surface water:
 # study_parameters = partial(objective_SHETRAN_CSVoptimiser, optimise_level=False, optimise_flow=True)
 # study.optimize(study_parameters, n_trials=30, n_jobs=number_of_jobs, show_progress_bar=True)
