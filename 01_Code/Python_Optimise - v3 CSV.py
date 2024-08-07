@@ -28,6 +28,7 @@ TODO:
     - Set it so that calibration and validation periods can be taken from the CSV.
     - You could make a column name checker.
     - Take simulated groundwater start date from library file.
+    - Consider adapting to enable deeper geology, but maybe this is separate step.
 
 """
 
@@ -88,6 +89,9 @@ if len(level_file_name) > 0:
     level_file_path = level_file_path if len(level_file_path) > 2 else Uncalibrated_Simulation_Folder
     target_level = load_recorded_level(os.path.join(level_file_path, level_file_name))
 
+# --- LOAD IN THE BASEFLOW DATA TABLE ---
+baseflow_table = find_table_from_list(tables, table_names, 'Base')
+baseflow_soils = baseflow_table.loc[baseflow_table.iloc[:, 0] == 'Soil Numbers to Optimise', 'Soil Numbers to Optimise'].values[0]
 
 # --- LOAD IN THE OBJECTIVE FUNCTION TABLE ---
 objective_params = find_table_from_list(tables, table_names, 'OBJECTIVE')
@@ -138,88 +142,92 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial, optimise_level=False, op
     set_library_date(library_path=new_library_file, date="01/01/2000", start=False)
 
     # --- SAMPLE NEW SOIL& VEGETATION PARAMETERS ---
-    if optimise_flow:
-        # Create a dictionary with strings that can be used for subsetting the CSV tables and library file:
-        parameter_details = {
-            # parameter string that is common in CSV table names: [XML/csv parameter ID name, XML group name]
-            'Soil': ['Soil Number', 'SoilProperty'],
-            'Veg': ['Veg Type #', 'VegetationDetail']
-        }
+    # Create a dictionary with strings that can be used for subsetting the CSV tables and library file:
+    parameter_details = {
+        # parameter string that is common in CSV table names: [XML/csv parameter ID name, XML group name]
+        'Soil': ['Soil Number', 'SoilProperty'],
+        'Veg': ['Veg Type #', 'VegetationDetail']
+    }
 
-        # Loop through the parameter groups (soils/vegetation) and change the parameters accordingly
-        for parameter_key, details in parameter_details.items():
+    # Loop through the parameter groups (soils/vegetation) and change the parameters accordingly
+    for parameter_key, details in parameter_details.items():
 
-            # if calibrating for groundwater, only
+        # If calibrating for groundwater, only edit the relevant parameters:
+        if optimise_level & (parameter_key == 'Veg'):
+            continue
 
-            # Extract the parameter details for the current group:
-            parameter_table = find_table_from_list(tables, table_names, parameter_key)
-            # Get the name of the ID column:
-            param_ID_column = details[0]
-            # Get the name of the XML string that is used to identify the parameter (i.e. SoilProperty/VegetationDetail):
-            param_XMLname = details[1]
-            # Get the CSV column that holds the parameter's ID number (e.g. Veg/Soil Type numbers):
-            param_ID_col = parameter_table[param_ID_column]
-            # Get the CSV column that says whether it is an upper or lower bound:
-            param_bounds = parameter_table['Upper or Lower Bound']
+        # Extract the parameter details for the current group:
+        parameter_table = find_table_from_list(tables, table_names, parameter_key)
+        # Get the name of the ID column:
+        param_ID_column = details[0]
+        # Get the name of the XML string that is used to identify the parameter (i.e. SoilProperty/VegetationDetail):
+        param_XMLname = details[1]
+        # Get the CSV column that holds the parameter's ID number (e.g. Veg/Soil Type numbers):
+        param_ID_col = parameter_table[param_ID_column]
+        # Get the CSV column that says whether it is an upper or lower bound:
+        param_bounds = parameter_table['Upper or Lower Bound']
 
-            # Iterate through the parameters in the CSV file that require changing (SoilProperties or VegetationDetails) :
-            for parameter_ID in param_ID_col.unique():
+        # Iterate through the parameters in the CSV file that require changing (SoilProperties or VegetationDetails) :
+        for parameter_ID in param_ID_col.unique():
 
-                # Get the original library file line:
-                library_text_line = [line for line in library_file_text if line.startswith(f'<{param_XMLname}>{parameter_ID},')][0]
-                # Extract the original parameter values:
-                library_text_values = re.sub(rf'{param_XMLname}|[<>/\n ]', '', library_text_line).split(',')
-                # Sometimes there is a ',' in the library file before <\VegetationDetail> that cause empty values, remove these:
-                library_text_values = [v for v in library_text_values if len(v) > 0]
-                # Set up a new empty line:
-                new_library_text_line = ''
-                # Run through the parameters and swap them for new values if appropriate:
-                for p in range(len(library_text_values)):
-                    # Get the parameter column number:
-                    param_col = p + 2
+            if optimise_level & (parameter_ID not in baseflow_soils):
+                continue
 
-                    # Get the parameter bounds and determine the best method for choosing value:
-                    p_lo = parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Lower')].values[0, param_col]
-                    p_up = parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Upper')].values[0, param_col]
+            # Get the original library file line:
+            library_text_line = [line for line in library_file_text if line.startswith(f'<{param_XMLname}>{parameter_ID},')][0]
+            # Extract the original parameter values:
+            library_text_values = re.sub(rf'{param_XMLname}|[<>/\n ]', '', library_text_line).split(',')
+            # Sometimes there is a ',' in the library file before <\VegetationDetail> that cause empty values, remove these:
+            library_text_values = [v for v in library_text_values if len(v) > 0]
+            # Set up a new empty line:
+            new_library_text_line = ''
+            # Run through the parameters and swap them for new values if appropriate:
+            for p in range(len(library_text_values)):
+                # Get the parameter column number:
+                param_col = p + 2
 
-                    # Convert to floats
-                    lo_float = convert_to_float(p_lo)
-                    up_float = convert_to_float(p_up)
-                    # Only run the following if we are using numbers and not strings
-                    if type(lo_float) == str:  # (i.e. soil names)
-                        m_step = None
+                # Get the parameter bounds and determine the best method for choosing value:
+                p_lo = parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Lower')].values[0, param_col]
+                p_up = parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Upper')].values[0, param_col]
+
+                # Convert to floats
+                lo_float = convert_to_float(p_lo)
+                up_float = convert_to_float(p_up)
+                # Only run the following if we are using numbers and not strings
+                if type(lo_float) == str:  # (i.e. soil names)
+                    m_step = None
+                    m_log = False
+                else:
+                    # Set the step to be used in the parameter selection:
+                    if lo_float == 0:
+                        # e.g. 0-10, 0-100
+                        m_step = round(up_float / 20, 4)
                         m_log = False
+                    elif (up_float / lo_float >= 100) and (lo_float <= 1):
+                        # e.g 0.01-1 or 0.1-10
+                        m_step = None
+                        m_log = True
                     else:
-                        # Set the step to be used in the parameter selection:
-                        if lo_float == 0:
-                            # e.g. 0-10, 0-100
-                            m_step = round(up_float / 20, 4)
-                            m_log = False
-                        elif (up_float / lo_float >= 100) and (lo_float <= 1):
-                            # e.g 0.01-1 or 0.1-10
-                            m_step = None
-                            m_log = True
-                        else:
-                            # e.g. 5-25, 0.1-1
-                            m_step = round((up_float - lo_float) / 20, 4)
-                            m_log = False
+                        # e.g. 5-25, 0.1-1
+                        m_step = round((up_float - lo_float) / 20, 4)
+                        m_log = False
 
-                    # Generate a new parameter (or keep the old one)
-                    parameter = set_trial_parameters(
-                        name=f"{parameter_table.columns[param_col].replace(' ', '_')}_{str(parameter_ID)}",
-                        lower=p_lo, upper=p_up, original_value=library_text_values[p],
-                        trial=trial, method_step=m_step, method_log=m_log)
+                # Generate a new parameter (or keep the old one)
+                parameter = set_trial_parameters(
+                    name=f"{parameter_table.columns[param_col].replace(' ', '_')}_{str(parameter_ID)}",
+                    lower=p_lo, upper=p_up, original_value=library_text_values[p],
+                    trial=trial, method_step=m_step, method_log=m_log)
 
-                    # Add the parameter to the new XML line we are building
-                    new_library_text_line = ','.join([new_library_text_line, parameter])
+                # Add the parameter to the new XML line we are building
+                new_library_text_line = ','.join([new_library_text_line, parameter])
 
-                # Now that we have the parameter values, dd on the xml parameter group names:
-                new_library_text_line = f'<{param_XMLname}>{new_library_text_line}</{param_XMLname}>\n'
-                # Finally, remove unneeded decimals (so that the param_ID's match original):
-                new_library_text_line = new_library_text_line.replace('>,', '>').replace('.0,', ',')
+            # Now that we have the parameter values, dd on the xml parameter group names:
+            new_library_text_line = f'<{param_XMLname}>{new_library_text_line}</{param_XMLname}>\n'
+            # Finally, remove unneeded decimals (so that the param_ID's match original):
+            new_library_text_line = new_library_text_line.replace('>,', '>').replace('.0,', ',')
 
-                # Swap the new line for the old line in the updated library file:
-                edit_xml_line(filepath=new_library_file, oldline=library_text_line, newline=new_library_text_line)
+            # Swap the new line for the old line in the updated library file:
+            edit_xml_line(filepath=new_library_file, oldline=library_text_line, newline=new_library_text_line)
 
     # --- RUN SHETRAN PREPARE.EXE AND EDIT SHETRAN INPUT FILES ---
 
@@ -241,12 +249,11 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial, optimise_level=False, op
 
     # --- ADD BASEFLOW BOUNDARY ---
     if optimise_level:
-        # Find the table containing the baseflow data and create a baseflow parameter:
-        parameter_table = find_table_from_list(tables, table_names, 'Base')
+        # Create a baseflow parameter:
         base_flow_parameter = set_trial_parameters(
             name="base_flow_boundary",  # mm/day, converted later to cumecs)
-            lower=parameter_table[parameter_table['Upper or Lower Bound'] == 'Lower']['Flow (mm/day)'].values[0],
-            upper=parameter_table[parameter_table['Upper or Lower Bound'] == 'Upper']['Flow (mm/day)'].values[0],
+            lower=baseflow_table[baseflow_table['Upper or Lower Bound'] == 'Lower']['Flow (mm/day)'].values[0],
+            upper=baseflow_table[baseflow_table['Upper or Lower Bound'] == 'Upper']['Flow (mm/day)'].values[0],
             original_value='0',
             trial=trial)
 
@@ -331,6 +338,8 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial, optimise_level=False, op
                     RMSE = 1-Level_obj["RMSE"][0]
                     PSC = Level_obj['Pearsonsr'][0]
 
+                    Level_obj['Flows'].to_csv(f'{Optimisation_output_folder}{simulation_name}_GWL_{str(counter)}.csv')
+
         else:
             NSE = -100
             RMSE = -100
@@ -377,7 +386,7 @@ with open(Optimisation_Tracker_path, "w") as c:
     c.write("TrialNumber,NSE,RMSE,Pearsonsr\n")
 
 # Create a study object and optimize:
-number_of_jobs = 28 if blade else 1
+number_of_jobs = 20 if blade else 1
 
 # # GridSpace Optimiser
 # searchspace = {  # Be aware that this will run all combinations, so can quickly become massive!
@@ -397,10 +406,10 @@ number_of_jobs = 28 if blade else 1
 study = optuna.create_study(direction='maximize')
 # 1. Get the groundwater in the right region by optimising subsurface (baseflow boundary / saturated conductivity):
 study_parameters = partial(objective_SHETRAN_CSVoptimiser, optimise_level=True, optimise_flow=False)
-study.optimize(study_parameters, n_trials=5, n_jobs=number_of_jobs, show_progress_bar=True)
-# 2. Now optimise the surface water:
-study_parameters = partial(objective_SHETRAN_CSVoptimiser, optimise_level=False, optimise_flow=True)
-study.optimize(study_parameters, n_trials=5, n_jobs=number_of_jobs, show_progress_bar=True)
+study.optimize(study_parameters, n_trials=20, n_jobs=number_of_jobs, show_progress_bar=True)
+# # 2. Now optimise the surface water:
+# study_parameters = partial(objective_SHETRAN_CSVoptimiser, optimise_level=False, optimise_flow=True)
+# study.optimize(study_parameters, n_trials=30, n_jobs=number_of_jobs, show_progress_bar=True)
 
 # Print the best parameters:
 print('Best trial:')
