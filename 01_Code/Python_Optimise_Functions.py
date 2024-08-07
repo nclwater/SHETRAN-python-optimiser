@@ -600,6 +600,12 @@ def build_optimisation_report(completed_trials):
     return report
 
 
+def print_best_parameters(best_trial):
+    print('Best trial:')
+    print('Value: ', best_trial.value)
+    print('Params: ')
+    for key, value in best_trial.params.items():
+        print(f'    {key}: {value}')
 
 def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial,
                                    Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name, simulation_name,
@@ -641,7 +647,7 @@ def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial,
         random_ID = trial.number  # str(random.randint(0, 100000))
 
         # Create a new folder to run the simulation in:
-        simulation_folder = f"{Uncalibrated_Simulation_Folder}sim_TEST_{random_ID}/"
+        simulation_folder = f"{Uncalibrated_Simulation_Folder}sim_{random_ID}/"
         os.makedirs(simulation_folder)
 
         # Set the simulation counter to the random ID number so that we can still track the simulation:
