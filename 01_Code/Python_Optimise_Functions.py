@@ -138,14 +138,14 @@ def obj_functions(recorded_discharge, simulated_discharge, return_flows=False, p
     # Calculate the objective function:
     # rec, sim = flows.columns
     flows.columns = ['rec', 'sim']
-    performance_df = {"NSE": np.round(he.evaluator(he.nse, flows['rec'], flows['sim']), 2),
-                      "RMSE": np.round(he.evaluator(he.rmse, flows['rec'], flows['sim']), 2),
-                      "KGE": np.round(he.evaluator(he.kge, flows['rec'], flows['sim'])[0], 2),
-                      "KGE_r": np.round(he.evaluator(he.kge, flows['rec'], flows['sim'])[1], 2),
-                      "KGE_a": np.round(he.evaluator(he.kge, flows['rec'], flows['sim'])[2], 2),
-                      "KGE_B": np.round(he.evaluator(he.kge, flows['rec'], flows['sim'])[3], 2),
-                      "PBias": np.round(he.evaluator(he.pbias, flows['rec'], flows['sim']), 2),
-                      'Pearsonsr': np.round(pearsonr(flows['rec'], flows['sim']),2)
+    performance_df = {"NSE": np.round(he.evaluator(he.nse, flows['sim'], flows['rec']), 2),
+                      "RMSE": np.round(he.evaluator(he.rmse, flows['sim'], flows['rec']), 2),
+                      "KGE": np.round(he.evaluator(he.kge, flows['sim'], flows['rec'])[0], 2),
+                      "KGE_r": np.round(he.evaluator(he.kge, flows['sim'], flows['rec'])[1], 2),
+                      "KGE_a": np.round(he.evaluator(he.kge, flows['sim'], flows['rec'])[2], 2),
+                      "KGE_B": np.round(he.evaluator(he.kge, flows['sim'], flows['rec'])[3], 2),
+                      "PBias": np.round(he.evaluator(he.pbias, flows['sim'], flows['rec']), 2),
+                      'Pearsonsr': np.round(pearsonr(flows['rec'], flows['sim']), 2)  # PSC uses different function so columns may be ok reversed.
                       # "Flows": flows
                       }
 
@@ -330,6 +330,20 @@ def visualisation_plan_remove_item(item_number, vis_file_in=str, vis_file_out=No
 
     if new_number == 0:
         return "WARNING: No lines were edited"
+
+
+def clean_visualisation_plan(vis_plan_filepath):
+    for n in [6, 5, 4, 3, 1]:
+        visualisation_plan_remove_item(item_number=n, vis_file_in=vis_plan_filepath)
+
+    visualisation_plan_swap_line(old_line="GRID_OR_LIST_NO^7 : TIMES^8 : ENDITEM",
+                                 new_line="GRID_OR_LIST_NO^7 : TIMES^9 : ENDITEM",
+                                 file_in=vis_plan_filepath)
+
+    visualisation_plan_swap_line(
+        old_line="NUMBER^1 : NAME^ph_depth : BASIS^grid_as_grid : SCOPE^squares :  EXTRA_DIMENSIONS^none",
+        new_line="NUMBER^1 : NAME^ph_depth : BASIS^grid_as_list : SCOPE^squares :  EXTRA_DIMENSIONS^none",
+        file_in=vis_plan_filepath)
 
 
 # --- SET UP A BASEFLOW BOUNDARY FOR SHETRAN ---
@@ -582,7 +596,7 @@ def build_parameter_optimisation_file(library_file_path):
         file.write('RMSE,0\n')
         file.write('Pearsons Coefficient,0\n')
 
-def build_optimisation_report(completed_trials):
+def build_optimisation_report(completed_trials, multiobjective=False):
     # Get a list of the parameters used in the trials:
     parameters_optimised = []
     for t in completed_trials:
@@ -593,7 +607,7 @@ def build_optimisation_report(completed_trials):
     report = pd.DataFrame(columns=['Iteration'] + parameters_optimised + ['Performance'])
     for iteration in range(len(completed_trials)):
         report.loc[iteration, 'Iteration'] = completed_trials[iteration].number  # ID
-        report.loc[iteration, 'Performance'] = completed_trials[iteration].value  # Performance
+        report.loc[iteration, 'Performance'] = completed_trials[iteration].values if multiobjective else completed_trials[iteration].value  # Performance
         for k, v in completed_trials[iteration].params.items():  # Parameter values
             report.loc[iteration, k] = round(v, 4)
 
@@ -606,6 +620,29 @@ def print_best_parameters(best_trial):
     print('Params: ')
     for key, value in best_trial.params.items():
         print(f'    {key}: {value}')
+
+def set_step_and_log(lo_float, up_float):
+
+    # Only find step & log variables if using numbers and not strings:
+    if type(lo_float) == str:  # (i.e. soil names)
+        m_step = None
+        m_log = False
+    else:
+        # Set the step to be used in the parameter selection:
+        if lo_float == 0:
+            # e.g. 0-10, 0-100
+            m_step = round(up_float / 20, 4)
+            m_log = False
+        elif (up_float / lo_float >= 100) and (lo_float <= 1):
+            # e.g 0.01-1 or 0.1-10
+            m_step = None
+            m_log = True
+        else:
+            # e.g. 5-25, 0.1-1
+            m_step = round((up_float - lo_float) / 20, 4)
+            m_log = False
+
+    return m_step, m_log
 
 def objective_SHETRAN_CSVoptimiser(trial: optuna.Trial,
                                    Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name, simulation_name,
