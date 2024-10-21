@@ -15,8 +15,6 @@ There is a yml file there and in the 01_Code folder that can be used for recreat
     2. conda env create --prefix C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise --file SHETRAN_Optimise_env_export.yml
 
 TODO Planned Development Steps:
-    - Build in a calibration (1985-1995) and validation (1995-2000) stage.
-        > This is to try to reduce the equifinality of the model, as there can be a wide range of good parameter values.
     - Do a multi objective surface water calibration using NSE and LogNSE (or KGE).
         > This is to ensure all flow periods are modelled well and that the 'best' simulation is more easily identified.
     - Do multi objective calibration on the groundwater (NSE and a GW stat).
@@ -41,6 +39,7 @@ TODO Improvements:
     - Check that you are using the objective functions that you want (NSE='KGE' at the moment)
     - Can you do some cluster analysis on the results?
     - Control optimise flow and optimise level using the csv file inputs, not the main function arguments.
+    - Consider some kind of use of parameter sensitivity and performance to establish which is the dominant parameter to calibrate and trust/use.
 
 """
 
@@ -63,11 +62,12 @@ run_as_test = False
 Blade_Cores = 25
 
 # Set the number of trials (i.e. simulations to run):
-number_of_trials = 300
+number_of_trials = 150
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
 # Uncalibrated_Simulation_Folder = root + '33029 - PyCal - d - SW Calibration KGE/'
-Uncalibrated_Simulation_Folder = root + '33029 - PyCal - e - SW Calibration Multiobjective/'
+Uncalibrated_Simulation_Folder = root + '33029 - PyCal - f - SW GW Calibration/'
+# '33029 - PyCal - e - SW Calibration Multiobjective/'
 # '33029 - PyCal - c - SW Calibration Wide Parameters/'
 # '33029 - PyCal - b - SW Calibration Fast/'
 
@@ -124,7 +124,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                                     Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name, simulation_name,
                                     Optimisation_output_folder, Optimisation_Tracker_path,
                                     obj_function_results, software,
-                                    run_as_test=False, blade=False, optimise_level=False, optimise_flow=True):
+                                    run_as_test=False, blade=False):  #, optimise_level=False, optimise_flow=True):
 
     # --- SET UP THE TRIAL SIMULATION ---
 
@@ -157,6 +157,10 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
 
     # Shorten the simulation to increase the speed of the optimisation:
     set_library_date(library_path=new_library_file, date="01/01/2000", start=False)
+
+    # Determine whether you are going to optimise level and/or flow:
+    optimise_level = True if len([True for y in [x.lower() for x in obj_function_names] if 'level' in y]) > 0 else False
+    optimise_flow = True if len([True for y in [x.lower() for x in obj_function_names] if 'flow' in y]) > 0 else False
 
     # --- SAMPLE NEW SOIL & VEGETATION PARAMETERS ---
     # Create a dictionary with strings that can be used for sub-setting the CSV tables and library file:
@@ -278,7 +282,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         # --- GENERATE OBJECTIVE FUNCTION VALUES ---
         if successful_simulation:
 
-            f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC = '-', '-', '-', '-', '-', '-'
+            f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = '-', '-', '-', '-', '-', '-', '-'
 
             # --- RIVER FLOW
             if optimise_flow:
@@ -309,8 +313,8 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                     target_level.index = pd.to_datetime(target_level.index)
 
                     # Calculate the RMSE using the raw timeseries data:
-                    d1 = "1990-01-01"
-                    d2 = "2000-01-01"
+                    d1 = "1985-01-01"
+                    d2 = "1995-01-01"
 
                     # Method 1 - raw datasets
                     Level_obj = obj_functions(recorded_discharge=target_level, simulated_discharge=gwl,
@@ -329,13 +333,14 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
 
                     RMSE = Level_obj["RMSE"][0]
                     PSC = Level_obj['Pearsonsr'][0]
+                    l_KGE_cal = Level_obj['KGE'][0]
 
                     Level_obj['Flows'].to_csv(f'{Optimisation_output_folder}{simulation_name}_GWL_{str(counter)}.csv')
 
         else:
-            f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC = -100, -100, -100, -100, -100, -100
+            f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = -100, -100, -100, -100, -100, -100, -100
 
-        obj_out = f'{f_NSE_cal},{f_KGE_cal},{f_NSE_val},{f_KGE_val},{RMSE},{PSC}'
+        obj_out = f'{f_NSE_cal},{f_KGE_cal},{f_NSE_val},{f_KGE_val},{RMSE},{PSC}, {l_KGE_cal}'
 
         # --- TIDY UP ---
 
@@ -350,7 +355,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             file.write(f"{counter},{obj_out}\n")
 
         # Print statistics to console:
-        print(f"PRINT: counter={counter}, obj_out={obj_out}")
+        # print(f"PRINT: counter={counter}, obj_out={obj_out}")
 
         # Remove the simulation folder if running in parallel
         if blade:
@@ -358,20 +363,20 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
 
     # Return the required objective functions:
     obj_function_outputs=[]
-    print(f'PRINT: obj_function_results: {obj_function_results}')
-    for i in obj_function_results:
-        print(f'PRINT: {i}, type={type(i)}')
-        if 'flow_nse' in i.lower():
+    # print(f'PRINT: obj_function_results: {obj_function_results}')
+    for obj in obj_function_results:
+        # print(f'PRINT: {i}, type={type(i)}')
+        if 'flow_nse' in obj.lower():
             obj_function_outputs.append(f_NSE_cal)
-        elif 'flow_kge' in i.lower():
+        if 'flow_kge' in obj.lower():
             obj_function_outputs.append(f_KGE_cal)
-        # if 'rmse' in i.lower():
-        #     obj_function_outputs.append(RMSE)
-        # if 'pear' in i.lower():
-        #     obj_function_outputs.append(f_KGE_cal)
-        # if 'level_kge' in i.lower():
-        #     obj_function_outputs.append(f_KGE_cal)
-        else:
+        if 'rmse' in obj.lower():
+            obj_function_outputs.append(RMSE)
+        if 'pear' in obj.lower():
+            obj_function_outputs.append(PSC)
+        if 'level_kge' in obj.lower():
+            obj_function_outputs.append(l_KGE_cal)
+        if len(obj_function_outputs) == 0:
             obj_function_outputs = 'ERROR, no parameters to optimise, change ">OBJECTIVE FUNCTIONS ---"'
 
     return obj_function_outputs
@@ -398,7 +403,7 @@ if not os.path.exists(Optimisation_output_folder):
 with open(Optimisation_Tracker_path, "w") as c:
     c.write("Trial Number, Flow NSE (calibration), Flow KGE (calibration), "
             "Flow NSE (valibration), Flow KGE (valibration), "
-            "RMSE, Pearsons R\n")
+            "RMSE, Pearsons, Level KGE (calibration) R\n")
 
 # Create a study object and optimize:
 number_of_jobs = Blade_Cores if blade else 1
@@ -406,7 +411,7 @@ number_of_jobs = Blade_Cores if blade else 1
 # --- DEFAULT OPTIMISER :
 
 # Create Study:
-print(f'obj_function_names: {obj_function_names}, obj_function_direction: {obj_function_direction}')
+# print(f'obj_function_names: {obj_function_names}, obj_function_direction: {obj_function_direction}')
 study = optuna.create_study(directions=obj_function_direction)  # list these for multioptimisation ['maximize', 'minimize'])
 
 # 1. Get the groundwater in the right region by optimising subsurface (baseflow boundary / saturated conductivity):
@@ -419,8 +424,7 @@ study_parameters = partial(objective_SHETRAN_MultiObjecive,
                            obj_function_results=obj_function_names,
                            software=software,
                            blade=blade,
-                           run_as_test=run_as_test,
-                           optimise_level=False, optimise_flow=True)
+                           run_as_test=run_as_test)
 
 study.optimize(study_parameters, n_trials=number_of_trials, n_jobs=number_of_jobs, show_progress_bar=True)
 
