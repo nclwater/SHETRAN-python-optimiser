@@ -191,7 +191,8 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         # Iterate through the parameters in the CSV file that require changing (SoilProperties or VegetationDetails) :
         for parameter_ID in param_ID_col.unique():
 
-            if optimise_level & (parameter_ID not in baseflow_soils):
+            # Skip parameter if: optimising levels not flows &  soil is listed in .csv under 'Soil Numbers to Optimise'.
+            if not optimise_flow & optimise_level & (parameter_ID not in baseflow_soils):
                 continue
 
             # Get the original library file line:
