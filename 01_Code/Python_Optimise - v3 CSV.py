@@ -17,7 +17,7 @@ There is a yml file there and in the 01_Code folder that can be used for recreat
 TODO Planned Development Steps:
     - Do a multi objective surface water calibration using NSE and LogNSE (or KGE).
         > This is to ensure all flow periods are modelled well and that the 'best' simulation is more easily identified.
-    - Do multi objective calibration on the groundwater (NSE and a GW stat).
+    - Build in the option to calibrate against multiple boreholes.
 
 TODO Improvements:
     - Analyse the results from 1001 to make it better.
@@ -27,18 +27,16 @@ TODO Improvements:
     - Build in a check that there is recorded data in the calibration period.
     - Consider changing initial starting water depth
     - Consider making a targeted optimiser where the mass balance affects the A/P or the baseflow boundary.
-    - Consider passing more arguments to the SHETRAN optimiser instead of hard coding them in the script.
     - Make multi-objective optimisation: https://stackoverflow.com/questions/69071684/how-to-optimize-for-multiple-metrics-in-optuna
         - You can use 'directions', to change multi objective directions.
     - Improve visualisation after optimisation: https://www.kaggle.com/code/bextuychiev/no-bs-guide-to-hyperparameter-tuning-with-optuna
     - Find out whether you can output the study object for further investigation / future improvements.
     - Set it so that calibration and validation periods can be taken from the CSV.
-    - You could make a column name checker.
+    - Make a column name checker.
     - Take simulated groundwater start date from library file.
     - Consider adapting to enable deeper geology, but maybe this is separate step.
-    - Check that you are using the objective functions that you want (NSE='KGE' at the moment)
     - Can you do some cluster analysis on the results?
-    - Control optimise flow and optimise level using the csv file inputs, not the main function arguments.
+    - Consider changing KGE to its components and a multi objective optimisation.
     - Consider some kind of use of parameter sensitivity and performance to establish which is the dominant parameter to calibrate and trust/use.
 
 """
@@ -59,10 +57,10 @@ root = 'C:/BenSmith/'
 run_as_test = False
 
 # Set the number of processes to use (only applies if running on the blades (it will be 1 local PCs):
-Blade_Cores = 25
+Blade_Cores = 30
 
 # Set the number of trials (i.e. simulations to run):
-number_of_trials = 150
+number_of_trials = 100
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
 # Uncalibrated_Simulation_Folder = root + '33029 - PyCal - d - SW Calibration KGE/'
@@ -192,7 +190,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         for parameter_ID in param_ID_col.unique():
 
             # Skip parameter if: optimising levels not flows &  soil is listed in .csv under 'Soil Numbers to Optimise'.
-            if not optimise_flow & optimise_level & (parameter_ID not in baseflow_soils):
+            if (not optimise_flow) & optimise_level & (parameter_ID not in baseflow_soils):
                 continue
 
             # Get the original library file line:
@@ -267,9 +265,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     #  --- RUN SHETRAN SIMULATION ---
 
     if run_as_test:  # Do not run the simulation, just give everything bad objective function values.
-        f_NSE_cal = -100
-        RMSE = 100
-        PSC = -100
+        f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = -100, -100, -100, -100, -100, -100, -100
         # # Or a more complex method: # obj = random.randint(3, 9) # # Save Statistics: #
         # with open(Optimisation_Tracker_path, 'a') as file: #     file.write(f"{counter},{obj}\n")  # return obj
 
@@ -355,18 +351,13 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         with open(Optimisation_Tracker_path, 'a') as file:
             file.write(f"{counter},{obj_out}\n")
 
-        # Print statistics to console:
-        # print(f"PRINT: counter={counter}, obj_out={obj_out}")
-
         # Remove the simulation folder if running in parallel
         if blade:
             shutil.rmtree(simulation_folder)
 
     # Return the required objective functions:
-    obj_function_outputs=[]
-    # print(f'PRINT: obj_function_results: {obj_function_results}')
+    obj_function_outputs = []
     for obj in obj_function_results:
-        # print(f'PRINT: {i}, type={type(i)}')
         if 'flow_nse' in obj.lower():
             obj_function_outputs.append(f_NSE_cal)
         if 'flow_kge' in obj.lower():
@@ -381,19 +372,6 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             obj_function_outputs = 'ERROR, no parameters to optimise, change ">OBJECTIVE FUNCTIONS ---"'
 
     return obj_function_outputs
-
-    # # Return objective function to optimise:
-    # if optimise_level & optimise_flow:
-    #     # TODO: do you need / want to set the directions in this script? So that they are not hard coded? E.g.
-    #     #  return f_NSE_cal, RMSE, PSC
-    #     #  optimisation_directions = ['maximize', 'minimize', 'minimize']
-    #     return f_NSE_cal, RMSE, PSC
-    # elif optimise_level:
-    #     return PSC, RMSE
-    # elif optimise_flow:
-    #     return f_NSE_cal
-    # else:
-    #     return 'ERROR, no parameters to optimise. Set optimise_level or optimise_flow to True.'
 
 
 # --- RUN OPTIMISATION ---
@@ -412,7 +390,6 @@ number_of_jobs = Blade_Cores if blade else 1
 # --- DEFAULT OPTIMISER :
 
 # Create Study:
-# print(f'obj_function_names: {obj_function_names}, obj_function_direction: {obj_function_direction}')
 study = optuna.create_study(directions=obj_function_direction)  # list these for multioptimisation ['maximize', 'minimize'])
 
 # 1. Get the groundwater in the right region by optimising subsurface (baseflow boundary / saturated conductivity):
