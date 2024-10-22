@@ -15,9 +15,11 @@ There is a yml file there and in the 01_Code folder that can be used for recreat
     2. conda env create --prefix C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise --file SHETRAN_Optimise_env_export.yml
 
 TODO Planned Development Steps:
+    -Perfect the groundwater calibration
     - Do a multi objective surface water calibration using NSE and LogNSE (or KGE).
         > This is to ensure all flow periods are modelled well and that the 'best' simulation is more easily identified.
     - Build in the option to calibrate against multiple boreholes.
+    - Check the KGE level calibration is working or whether you need to use RMSE to get the approximate level correct.
 
 TODO Improvements:
     - Analyse the results from 1001 to make it better.
@@ -60,7 +62,7 @@ run_as_test = False
 Blade_Cores = 30
 
 # Set the number of trials (i.e. simulations to run):
-number_of_trials = 100
+number_of_trials = 1000
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
 # Uncalibrated_Simulation_Folder = root + '33029 - PyCal - d - SW Calibration KGE/'
@@ -171,8 +173,8 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     # Loop through the parameter groups (soils/vegetation) and change the parameters accordingly
     for parameter_key, details in parameter_details.items():
 
-        # If calibrating for groundwater, only edit the relevant parameters:
-        if optimise_level & (parameter_key == 'Veg'):
+        # If only calibrating for groundwater, do not edit the vegetation parameters:
+        if (not optimise_flow) & optimise_level & (parameter_key == 'Veg'):
             continue
 
         # Extract the parameter details for the current group:
