@@ -4,7 +4,7 @@
 --- 24/07/2024 --------------------
 
 --- Notes ---
-This is set up to work on Blade 4. Copy your model folder to the root (on blade C drive).
+This is set up to work on Blade 4 and 2. Copy your model folder to the root (on blade C drive).
 conda activate C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise
 S:
 cd "02 - Python Optimiser\01_Code"
@@ -20,6 +20,11 @@ TODO Planned Development Steps:
         > This is to ensure all flow periods are modelled well and that the 'best' simulation is more easily identified.
     - Build in the option to calibrate against multiple boreholes.
     - Check the KGE level calibration is working or whether you need to use RMSE to get the approximate level correct.
+    - See whether it works well on the 3D geology and superficial deposits, then ask for new BGS data.
+    - Fix the issue with Pearson's R - add it back in and test - think it is problem with NAs.
+
+TODO Simulations:
+    - Rerun SHETRAN_GB_PyCal - 43018 as it did not write a optimised parameters dataset.
 
 TODO Improvements:
     - Analyse the results from 1001 to make it better.
@@ -40,6 +45,7 @@ TODO Improvements:
     - Can you do some cluster analysis on the results?
     - Consider changing KGE to its components and a multi objective optimisation.
     - Consider some kind of use of parameter sensitivity and performance to establish which is the dominant parameter to calibrate and trust/use.
+    - Build a kill switch for simulations that overrun so that even if they break optimised parameters are returned.
 
 """
 
@@ -59,20 +65,21 @@ root = 'C:/BenSmith/'
 run_as_test = False
 
 # Set the number of processes to use (only applies if running on the blades (it will be 1 local PCs):
-Blade_Cores = 30
+Blade_Cores = 25
 
 # Set the number of trials (i.e. simulations to run):
-number_of_trials = 1000
+number_of_trials = 500
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
+# Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal - 43018/'
+# Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_SWGW - 43018/'
+# Uncalibrated_Simulation_Folder = root + '33029 - PyCal - f - SW GW Calibration/'
 # Uncalibrated_Simulation_Folder = root + '33029 - PyCal - d - SW Calibration KGE/'
-Uncalibrated_Simulation_Folder = root + '33029 - PyCal - f - SW GW Calibration/'
-# '33029 - PyCal - e - SW Calibration Multiobjective/'
-# '33029 - PyCal - c - SW Calibration Wide Parameters/'
-# '33029 - PyCal - b - SW Calibration Fast/'
+# Uncalibrated_Simulation_Folder = root + "Irwell_to_Bury_Bridge_1000m - Autocal/"
+Uncalibrated_Simulation_Folder = root + 'Irwell_to_Bury_Bridge_1000m - Events Only/'
 
 # Path to build optimised simulation:
-simulation_name = "33029"
+simulation_name = 'Irwell_to_Bury_Bridge_1000m' #  "33029"
 
 # Set Library File Name:
 Uncalibrated_LibraryFile_Name = f'{simulation_name}_LibraryFile.xml'
@@ -80,9 +87,23 @@ Uncalibrated_LibraryFile_Name = f'{simulation_name}_LibraryFile.xml'
 # Set the file path to the CSV containing the optimisation parameters:
 optimisation_parameter_path = f'{Uncalibrated_Simulation_Folder}{simulation_name}_Optimise_Parameters.csv'
 
+# ---  SET DATES --- Move this to the Optimise CSV file
+
+Date_Model_Start = "1991-10-22"
+
+Date_Flow_Cal_Start = "1991-10-26"
+Date_Flow_Cal_End   = "1991-12-10"
+
+Date_Flow_Val_Start = "1991-12-11"
+Date_Flow_Val_End   = "1992-01-12"
+
+Date_Level_Cal_Start = "1985-01-01"
+Date_Level_Cal_End   = "1990-01-01"
+
 # Get the location of the SHETRAN executables. This depends on whether you're running on your laptop or Blade 1:
 blade = True if 'CEG-B0' in os.environ['COMPUTERNAME'] else False
-software = 'C:/ProgramData/Water_Blade_Programs/BenSmith/SHETRAN_snow_4.5.2/' if blade else "O:/03_SHETRAN_snow_4.5.2/"
+# software = 'C:/ProgramData/Water_Blade_Programs/BenSmith/SHETRAN_snow_4.5.2/' if blade else "O:/03_SHETRAN_snow_4.5.2/"
+software = 'C:/ProgramData/Water_Blade_Programs/BenSmith/SHETRAN_snow_4.5.2/' if blade else "C:/BenSmith/Shetran-Model_EasySetup-Snow/"
 
 # Set a path for a folder to hold the optimisation outputs:
 Optimisation_output_folder = Uncalibrated_Simulation_Folder + 'Optimisation_Outputs/'
@@ -156,7 +177,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     shutil.copy2(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name), new_library_file)
 
     # Shorten the simulation to increase the speed of the optimisation:
-    set_library_date(library_path=new_library_file, date="01/01/2000", start=False)
+    # set_library_date(library_path=new_library_file, date="01/01/2000", start=False)
 
     # Determine whether you are going to optimise level and/or flow:
     optimise_level = True if len([True for y in [x.lower() for x in obj_function_names] if 'level' in y]) > 0 else False
@@ -260,7 +281,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                                               frdfilepath=f"{simulation_folder}input_{simulation_name}_frd.txt",
                                               bhbfilepath=f"{simulation_folder}input_{simulation_name}_bhb.txt",
                                               rundatafilepath=f"{simulation_folder}rundata_{simulation_name}.txt",
-                                              bhb_times=["1980/01/01", "2080/12/30"],  # Set flow period if desired.
+                                              bhb_times=[FlipDateFormat(Date_Model_Start), "2080/12/30"],  # Set flow period if desired.
                                               bhb_values=[mmPERday_to_cumecs(float(base_flow_parameter)),
                                                           mmPERday_to_cumecs(float(base_flow_parameter))])
 
@@ -287,14 +308,15 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             if optimise_flow:
                 # Load in the simulated river flow and calculate statistics:
                 sim_flow = load_shetran_regular_discharge(
-                    f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt", st="01/01/1980")
+                    f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
+                    st=Date_Model_Start)
                 pcal = obj_functions(recorded_discharge=target_flow, simulated_discharge=sim_flow,
-                                  period=["1985-01-01", "1995-01-01"])
+                                     period=[Date_Flow_Cal_Start, Date_Flow_Cal_End])
                 f_NSE_cal = pcal['NSE'][0]
                 f_KGE_cal = pcal["KGE"][0]
 
                 pval = obj_functions(recorded_discharge=target_flow, simulated_discharge=sim_flow,
-                                  period=["1995-01-01", "2000-01-01"])
+                                  period=[Date_Flow_Val_Start, Date_Flow_Val_End])
                 f_NSE_val = pval['NSE'][0]
                 f_KGE_val = pval["KGE"][0]
 
@@ -305,19 +327,19 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                     gwl = load_shetran_h5(
                         h5_path=f'{simulation_folder}output_{simulation_name}_shegraph.h5',
                         element_number=int(data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]),
-                        h5_variable='  1 ph_depth', start_date="01/01/1980")
+                        h5_variable='  1 ph_depth', start_date=FlipDateFormat(Date_Model_Start))
 
                     # Change the index to date time so that we can subset more easily prior to the obj_functions:
                     gwl.index = pd.to_datetime(gwl.index)
                     target_level.index = pd.to_datetime(target_level.index)
 
                     # Calculate the RMSE using the raw timeseries data:
-                    d1 = "1985-01-01"
-                    d2 = "1995-01-01"
+                    # d1 = "1985-01-01"
+                    # d2 = "1990-01-01"
 
                     # Method 1 - raw datasets
                     Level_obj = obj_functions(recorded_discharge=target_level, simulated_discharge=gwl,
-                                              period=[d1, d2], return_flows=True)
+                                              period=[Date_Level_Cal_Start, Date_Level_Cal_End], return_flows=True)
 
                     # # Method 2 - normalised against themselves:
                     # Level_obj = obj_functions(recorded_discharge=min_max_normalise_levels(target_level.loc[d1:d2]),
@@ -331,7 +353,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                     #     period=[d1, d2], return_flows=True)
 
                     RMSE = Level_obj["RMSE"][0]
-                    PSC = Level_obj['Pearsonsr'][0]
+                    PSC = -999  # Level_obj['Pearsonsr'][0]
                     l_KGE_cal = Level_obj['KGE'][0]
 
                     Level_obj['Flows'].to_csv(f'{Optimisation_output_folder}{simulation_name}_GWL_{str(counter)}.csv')
