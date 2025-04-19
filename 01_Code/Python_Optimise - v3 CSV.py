@@ -15,7 +15,7 @@ There is a yml file there and in the 01_Code folder that can be used for recreat
     2. conda env create --prefix C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise --file SHETRAN_Optimise_env_export.yml
 
 TODO Planned Development Steps:
-    -Perfect the groundwater calibration
+    - Perfect the groundwater calibration
     - Do a multi objective surface water calibration using NSE and LogNSE (or KGE).
         > This is to ensure all flow periods are modelled well and that the 'best' simulation is more easily identified.
     - Build in the option to calibrate against multiple boreholes.
@@ -24,7 +24,7 @@ TODO Planned Development Steps:
     - Fix the issue with Pearson's R - add it back in and test - think it is problem with NAs.
 
 TODO Simulations:
-    - Rerun SHETRAN_GB_PyCal - 43018 as it did not write a optimised parameters dataset.
+    -
 
 TODO Improvements:
     - Analyse the results from 1001 to make it better.
@@ -32,7 +32,7 @@ TODO Improvements:
     - Write code to do groundwater calibration and then test against Steve's.
     - Make the first simulation be the original.
     - Build in a check that there is recorded data in the calibration period.
-    - Consider changing initial starting water depth
+    - Consider changing initial starting water depth.
     - Consider making a targeted optimiser where the mass balance affects the A/P or the baseflow boundary.
     - Make multi-objective optimisation: https://stackoverflow.com/questions/69071684/how-to-optimize-for-multiple-metrics-in-optuna
         - You can use 'directions', to change multi objective directions.
@@ -46,6 +46,8 @@ TODO Improvements:
     - Consider changing KGE to its components and a multi objective optimisation.
     - Consider some kind of use of parameter sensitivity and performance to establish which is the dominant parameter to calibrate and trust/use.
     - Build a kill switch for simulations that overrun so that even if they break optimised parameters are returned.
+    - Consider adding default calibration parameters from Younger or similar.
+    - Change the crop_simulation_start application so that it is applied once at the start of the optimisation.
 
 """
 
@@ -71,15 +73,14 @@ Blade_Cores = 25
 number_of_trials = 500
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
-# Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal - 43018/'
-# Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_SWGW - 43018/'
+# Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_SW - 43018/'
+Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_SWGW - 43018/'
 # Uncalibrated_Simulation_Folder = root + '33029 - PyCal - f - SW GW Calibration/'
 # Uncalibrated_Simulation_Folder = root + '33029 - PyCal - d - SW Calibration KGE/'
 # Uncalibrated_Simulation_Folder = root + "Irwell_to_Bury_Bridge_1000m - Autocal/"
-Uncalibrated_Simulation_Folder = root + 'Irwell_to_Bury_Bridge_1000m - Events Only/'
 
 # Path to build optimised simulation:
-simulation_name = 'Irwell_to_Bury_Bridge_1000m' #  "33029"
+simulation_name = '43018'  # "33029"
 
 # Set Library File Name:
 Uncalibrated_LibraryFile_Name = f'{simulation_name}_LibraryFile.xml'
@@ -89,16 +90,37 @@ optimisation_parameter_path = f'{Uncalibrated_Simulation_Folder}{simulation_name
 
 # ---  SET DATES --- Move this to the Optimise CSV file
 
-Date_Model_Start = "1991-10-22"
+# todo - GET THIS FROM THE LIBRARY FILE LATER AS YOU HAVE DIPLICATED
+# Date_Model_Start = "2004-06-01"
+Date_Model_Start = FlipDateFormat(
+    get_library_date(
+        os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name),
+        start=True))
 
-Date_Flow_Cal_Start = "1991-10-26"
-Date_Flow_Cal_End   = "1991-12-10"
+Date_Flow_Cal_Start = "1992-01-01"  # "1991-10-26"
+Date_Flow_Cal_End   = "1993-12-31"  # "1991-12-31"
 
-Date_Flow_Val_Start = "1991-12-11"
-Date_Flow_Val_End   = "1992-01-12"
+Date_Flow_Val_Start = "1994-01-01"  # "1991-12-31"
+Date_Flow_Val_End   = "1995-12-31"  # "1992-04-01"
 
-Date_Level_Cal_Start = "1985-01-01"
-Date_Level_Cal_End   = "1990-01-01"
+Date_Level_Cal_Start = "1992-01-01"
+Date_Level_Cal_End   = "1995-12-31"
+
+# If you would like to crop the simulation, set the simulation start date as different to the existing one (include spinup):
+simulation_start_date = '1990/01/01'
+
+# Get the earliest and latest dates - these will be used to crop the simulation around the optimisation period:
+min_date = min([Date_Flow_Cal_Start, Date_Flow_Cal_End,
+                Date_Flow_Val_Start, Date_Flow_Val_End,
+                Date_Level_Cal_Start, Date_Level_Cal_End])
+max_date = max([Date_Flow_Cal_Start, Date_Flow_Cal_End,
+                Date_Flow_Val_Start, Date_Flow_Val_End,
+                Date_Level_Cal_Start, Date_Level_Cal_End])
+
+if min_date < simulation_start_date:
+    print('--- WARNING --- CALIBRATION PERIOD EARLIER THAN MODEL START DATE (simulation_start_date) ---')
+
+
 
 # Get the location of the SHETRAN executables. This depends on whether you're running on your laptop or Blade 1:
 blade = True if 'CEG-B0' in os.environ['COMPUTERNAME'] else False
@@ -124,6 +146,12 @@ target_flow = load_recorded_flow(os.path.join(flow_file_path, flow_file_name))
 
 # --- LOAD IN THE RECORDED GROUNDWATER LEVEL DATA ---
 level_file_name = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'File Name'].values[0]
+# TODO: add another check below that also assesses whether Level is used in the optimisation, so that file names can be
+#  included without actually being used.
+#  assess_gw = data_params.loc[data_params.iloc[:, 0] == 'Level_RMSE', 'Percentage Weighting'].values[0]
+#  assess_gw = data_params.loc[data_params.iloc[:, 0] == 'Level_Pearsons_Coefficient', 'Percentage Weighting'].values[0]
+#  assess_gw = data_params.loc[data_params.iloc[:, 0] == 'Level_KGE', 'Percentage Weighting'].values[0]
+
 if len(level_file_name) > 0:
     level_file_path = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Path'].values[0]
     level_file_path = level_file_path if len(level_file_path) > 2 else Uncalibrated_Simulation_Folder
@@ -157,6 +185,8 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
 
         # Create a new folder to run the simulation in:
         simulation_folder = f"{Uncalibrated_Simulation_Folder}sim_{counter}/"
+        if os.path.exists(simulation_folder):
+            shutil.rmtree(simulation_folder)
         os.makedirs(simulation_folder)
 
         # Copy the library file and its linked inputs to the new folder:
@@ -172,12 +202,9 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     library_file_text = read_library_file(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name))
 
     # Create a library file that will be used in this run of the optimisation:
-    temporary_LibraryFile_name = Uncalibrated_LibraryFile_Name.split(".")[0] + "_opt_" + str(counter) + ".xml"
+    temporary_LibraryFile_name = Uncalibrated_LibraryFile_Name.split(".")[0] + "_No" + str(counter) + ".xml"
     new_library_file = os.path.join(simulation_folder, temporary_LibraryFile_name)
     shutil.copy2(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name), new_library_file)
-
-    # Shorten the simulation to increase the speed of the optimisation:
-    # set_library_date(library_path=new_library_file, date="01/01/2000", start=False)
 
     # Determine whether you are going to optimise level and/or flow:
     optimise_level = True if len([True for y in [x.lower() for x in obj_function_names] if 'level' in y]) > 0 else False
@@ -257,13 +284,27 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             # Swap the new line for the old line in the updated library file:
             edit_xml_line(filepath=new_library_file, oldline=library_text_line, newline=new_library_text_line)
 
+    # Shorted the simulation to the relevant period for calibration:
+    original_model_end = FlipDateFormat(get_library_date(new_library_file, start=False))
+    # If running on the Blade, you can overwrite the duplicated met inputs and edit the model start time:
+    if blade:
+        if simulation_start_date > format_bhb_dates([get_library_date(new_library_file)])[0]:
+            print(f'Cropping model start to {simulation_start_date}')
+            crop_simulation_start(new_library_file, simulation_start_date, buffer_days=0)
+    # Change the simulation end date if this is beyond the final calibration/validation date:
+    if original_model_end > max_date:
+        print(f'Cropping model end to {max_date}')
+        set_library_date(new_library_file, FlipDateFormat(max_date), start=False)
+
+
     # --- RUN SHETRAN PREPARE.EXE AND EDIT SHETRAN INPUT FILES ---
 
     # Set up the simulation by running SHETRAN prepare.exe:
     subprocess.call([software + "shetran-prepare-snow.exe", new_library_file])
 
     # Edit the visualisation remove unnecessary outputs:
-    clean_visualisation_plan(f"{simulation_folder}input_{simulation_name}_visualisation_plan.txt")
+    # clear_level_outputs = not optimise_level
+    clean_visualisation_plan(f"{simulation_folder}input_{simulation_name}_visualisation_plan.txt")  # clear_level=clear_level_outputs
 
     # --- ADD BASEFLOW BOUNDARY ---
     if optimise_level:
@@ -276,12 +317,13 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             trial=trial)
 
         # Add the baseflow parameter to the simulation:
+        # Troubleshooting: both dates must be yyyy/mm/dd.
         if base_flow_parameter != '0':
             bhb_add_SHETRAN_baseflow_boundary(vsdfilepath=f"{simulation_folder}input_{simulation_name}_vsd.txt",
                                               frdfilepath=f"{simulation_folder}input_{simulation_name}_frd.txt",
                                               bhbfilepath=f"{simulation_folder}input_{simulation_name}_bhb.txt",
                                               rundatafilepath=f"{simulation_folder}rundata_{simulation_name}.txt",
-                                              bhb_times=[FlipDateFormat(Date_Model_Start), "2080/12/30"],  # Set flow period if desired.
+                                              bhb_times=[Date_Model_Start, "2080/12/31"],  # Set flow period if desired.
                                               bhb_values=[mmPERday_to_cumecs(float(base_flow_parameter)),
                                                           mmPERday_to_cumecs(float(base_flow_parameter))])
 
@@ -310,8 +352,10 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                 sim_flow = load_shetran_regular_discharge(
                     f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
                     st=Date_Model_Start)
+
                 pcal = obj_functions(recorded_discharge=target_flow, simulated_discharge=sim_flow,
-                                     period=[Date_Flow_Cal_Start, Date_Flow_Cal_End])
+                                     period=[Date_Flow_Cal_Start, Date_Flow_Cal_End],
+                                     return_flows=True)
                 f_NSE_cal = pcal['NSE'][0]
                 f_KGE_cal = pcal["KGE"][0]
 
@@ -370,6 +414,10 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         shutil.copy2(f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
                      os.path.join(Optimisation_output_folder,
                                   f'output_{simulation_name}_discharge_sim_regulartimestep_No{counter}.txt'))
+
+        # Remove the Library file from the simulation folder (needed if not on the blades):
+        if os.path.isfile(new_library_file):
+            os.remove(new_library_file)
 
         # Save Statistics:
         with open(Optimisation_Tracker_path, 'a') as file:
@@ -435,4 +483,14 @@ study.optimize(study_parameters, n_trials=number_of_trials, n_jobs=number_of_job
 
 # Write a optimisation report:
 build_optimisation_report(study.trials, multiobjective=True).to_csv(Optimisation_output_folder + 'Optimisation Report.csv', index=False)
+
+# # Run the original simulation:
+# simple_run_simulation(software, os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name))
+#
+# # Run the optimised simulation:
+# os.makedirs(os.path.join(Uncalibrated_Simulation_Folder, 'Optimised_simulation'))
+# # Copy the library file and its linked inputs to the new folder:
+# copy_library_inputs(library_filepath=os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name),
+#                     new_folder=os.path.join(Uncalibrated_Simulation_Folder, 'Optimised_simulation'))
+# simple_run_simulation(software, os.path.join(Uncalibrated_Simulation_Folder, 'Optimised_simulation', Uncalibrated_LibraryFile_Name))
 

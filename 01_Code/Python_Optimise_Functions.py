@@ -5,20 +5,23 @@ from datetime import datetime
 from datetime import timedelta
 import shutil
 import hydroeval as he  # pip install hydroeval from inside a conda prompt
-from scipy.stats import pearsonr
+# from scipy.stats import pearsonr
 import pandas as pd
 import h5py
 import subprocess
 from subprocess import Popen, PIPE, STDOUT
 import re
-import optuna  # https://optuna.readthedocs.io/en/stable/installation.html
+
+
+# import optuna  # https://optuna.readthedocs.io/en/stable/installation.html
 
 
 # --- Define Functions ---
 
 # --- LOAD FILES ---
 def load_recorded_flow(flow_path):
-    flow = pd.read_csv(flow_path, parse_dates=[0], skiprows=1, sep='\t|,', dayfirst=True, header=None, engine='python')
+    flow = pd.read_csv(flow_path, parse_dates=[0], skiprows=1, sep='\t|,', dayfirst=True,
+                       engine='python')  # header=None,
     # engine=python allows multiple delimiters can be used
     # Set the column names:
     flow.columns = ['Date', 'Flow']
@@ -27,6 +30,7 @@ def load_recorded_flow(flow_path):
     flow['Flow'][flow['Flow'] < 0] = np.nan
     return flow
 
+
 def load_recorded_level(level_path):
     levels = pd.read_csv(level_path, parse_dates=[0], dayfirst=True, skiprows=1, header=None)
     levels.columns = ['Date', 'Level']
@@ -34,17 +38,11 @@ def load_recorded_level(level_path):
     return levels
 
 
-def min_max_normalise_levels(series):
-    return (series - series.min()) / (series.max() - series.min())
-
-def min_max_normalise_levels_on_other(series, series_to_normalise_against):
-    return (series - series_to_normalise_against.min().values) / (series_to_normalise_against.max().values - series_to_normalise_against.min().values)
-
-
 def load_shetran_regular_discharge(flow_path, st=None):
     flow = pd.read_csv(flow_path, skiprows=1, header=None)
     if st is None:
-        st = "01/01/1980"
+        # TODO - check why you have made this strange 12/1 date (UKCP18?).
+        st = "12/1/1980" if len(flow) >= 30000 else "1/1/1980"
     flow.index = pd.date_range(start=st, periods=len(flow), freq='D')
     flow.index.name = "Date"
     flow.columns = ["Flow"]
@@ -109,7 +107,153 @@ def load_shetran_h5(h5_path, element_number, h5_variable=None, start_date='01/01
         return df
 
 
+# --- GENERAL SHETRAN FUNCTIONS ---
+
+def convert_to_float(value):
+    """
+    Function to attempt converting a string to float (for dealing with Soil Type parameter)
+    """
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
+def read_library_file(lib_path):
+    with open(lib_path, 'r') as file:
+        return file.readlines()
+
+
+def extract_xml_parameter(xml_line):
+    """
+    This will take a full line from the library file and return the parameter value.
+     '<PrecipitationTimeSeriesData>43018_Precip.csv</PrecipitationTimeSeriesData>\n' --> '43018_Precip.csv'
+    """
+    return xml_line.split('>')[1].split('<')[0]
+
+
+def FlipDateFormat(DateString, sep_character='/'):
+    """
+    DateString: Date with format "1985-01-01" will be returned as "01/01/1985" ad vise versa
+    This could be combined with format_bhb_dates if you wanted.
+    """
+
+    # --- New method:
+    # Swap non-numerics to '-'
+    DateString = re.sub("[^0-9.]", '-', DateString)
+    # Split on '-' and rejoin, reversed, seperated by the desired character:
+    DateString_flipped = sep_character.join(list(reversed(DateString.split('-'))))
+
+    # --- Old method:
+    # if '-' in DateString:
+    #     DateString_flipped = '/'.join(list(reversed(DateString.split('-'))))
+    # elif '/' in DateString:
+    #     DateString_flipped =
+    # else:
+    #     print('Format not recognised, update function')
+
+    return DateString_flipped
+
+
+def get_library_date(filepath, start=True):
+    """
+    start: True or False depending on whether you want to edit the start or the end date
+    """
+    prefix = "Start" if start else "End"
+    # Read file in read mode 'r'
+    with open(filepath, 'r') as file:
+        lines = file.readlines()
+        for line in lines:
+            if line.startswith(f"<{prefix}Day>"):
+                sd = line.split('>')[1].split('<')[0]
+            if line.startswith(f"<{prefix}Month>"):
+                sm = line.split('>')[1].split('<')[0]
+            if line.startswith(f"<{prefix}Year>"):
+                sy = line.split('>')[1].split('<')[0]
+        return f'{sd}/{sm}/{sy}'
+
+
+def get_rundata_name_from_LibraryFile(library_path):
+    """
+    Use the library file name to get a rundata file name.
+    """
+    lib_name = os.path.split(library_path)[-1]
+    sim_name = lib_name.split('_Library')[0]
+    run_name = f'rundata_{sim_name}.txt'
+    return run_name
+
+
+def crop_simulation_start(library_path, start_date, buffer_days=365*2):
+    """
+    TODO - make sure that this works and see whether just reading (skipping rows and and writing as pandas dataframe is more efficient).
+    WARNING - do not use this on files that you do not mind changing!
+    Remove the start of the simulation by cropping (deleting) met data and changing the library file start date.
+    This is designed for optimisation simulations run in parallel where the simulation data is copied to a new
+     folder prior to being run, therefore leaving the initial data untouched. This is useful for when the simulation
+     start is significantly earlier than the calibration period/s.
+    This assumes that the met data start date matches the initial library file start date.
+    This is quite slow to run - it would be better to just do it the once at the start of the optimisation process.
+    Params:
+        - library_path:
+        - start_date: 'yyyy/mm/dd'
+        - buffer_days: the number of days before the given start_date to begin the simulation. This is useful if
+             supplying a date representing the beginning of the calibration period and you want to ensure there is
+             an appropriate spinup period used before this.
+    """
+    # Get the original simulation start date from the library file:
+    library_start = format_bhb_dates([get_library_date(library_path)])[0]
+    # print("library_start:", library_start)
+
+    # Read in the library file and extract the met data file names:
+    library_text = read_library_file(library_path)
+    met_inputs = [line for line in library_text if '.csv</' in line]
+    met_inputs = list(set([extract_xml_parameter(met_input) for met_input in met_inputs]))  # (Remove duplicates)
+
+    # Get the difference between the two dates:
+    d1 = datetime.strptime(library_start, "%Y/%m/%d")
+    d2 = datetime.strptime(start_date, "%Y/%m/%d")
+    # Ff the desired start if after the pre-set start then run through the met data, read it, crop it, and write it:
+    d_diff = (d2 - d1).days - buffer_days
+    # TODO - add another factor above that relates to the size of the catchment as it might not be worth cropping.
+    if d_diff > 0:
+        # print('FIXING by ', d_diff)
+
+        for met_input in met_inputs:
+            # print("met_input: ", met_input)
+
+            # Method 1 (quicker):
+            met_path = os.path.join(os.path.split(library_path)[0], met_input)
+            temp_path = os.path.join(os.path.split(library_path)[0], 'new.csv')
+            with open(met_path, "r") as fin, open(temp_path, "w") as fout:
+                header = next(fin)  # Save the first line (header)
+                fout.write(header)  # Write it to output
+                for i, line in enumerate(fin):
+                    if i >= d_diff:  # Skip first X data rows (after header)
+                        fout.write(line)
+            # Overwrite original file:
+            shutil.move(temp_path, met_path)
+
+            # Method 2 (easier to understand):
+            # start = time.time()
+            # x = pd.read_csv(r"S:\02 - Python Optimiser\02_Simulations\Comp1\43018_PET.csv", header=0, skiprows=3650)
+            # x.to_csv(r"S:\02 - Python Optimiser\02_Simulations\Comp2\43018_PET.csv")
+            # end = time.time()
+            # print(end - start)
+
+        set_library_date(library_path, FlipDateFormat(start_date), start=True)
+
+
 # --- CALCULATE OBJECTIVE FUNCTIONS ---
+
+def min_max_normalise_levels(series):
+    return (series - series.min()) / (series.max() - series.min())
+
+
+def min_max_normalise_levels_on_other(series, series_to_normalise_against):
+    return (series - series_to_normalise_against.min().values) / (
+            series_to_normalise_against.max().values - series_to_normalise_against.min().values)
+
+
 def obj_functions(recorded_discharge, simulated_discharge, return_flows=False, period: list = None):
     #     """
     #     Notes:
@@ -118,11 +262,11 @@ def obj_functions(recorded_discharge, simulated_discharge, return_flows=False, p
     #     - NAs will be skipped from the analysis. NA count will be returned.
     #     - For some reason it makes a difference whether you join simulated to observed or observed to simulated.
     #
-    #     period:                             The period to use (i.e. calibration/validation) as a list of dates:
-    #                                         ["YYY-MM-DD", "YYY-MM-DD"].
-    #                                         Leave blank if you want to use the whole thing.
-    #                                         Leave as single item in list if you want to use until the end of the data.
-    #     RETURNS:                            The NSE value as an array.
+    #     period:   The period to use (i.e. calibration/validation) as a list of dates:
+    #               ["YYY-MM-DD", "YYY-MM-DD"].
+    #               Leave blank if you want to use the whole thing.
+    #               Leave as single item in list if you want to use until the end of the data.
+    #     RETURNS:  The NSE value as an array.
     #     """
 
     # --- Resize them to match
@@ -139,16 +283,17 @@ def obj_functions(recorded_discharge, simulated_discharge, return_flows=False, p
     # Calculate the objective function:
     # rec, sim = flows.columns
     flows.columns = ['rec', 'sim']
-    performance_df = {"NSE": np.round(he.evaluator(he.nse, flows['sim'], flows['rec']), 2),
-                      "RMSE": np.round(he.evaluator(he.rmse, flows['sim'], flows['rec']), 2),
-                      "KGE": np.round(he.evaluator(he.kge, flows['sim'], flows['rec'])[0], 2),
-                      "KGE_r": np.round(he.evaluator(he.kge, flows['sim'], flows['rec'])[1], 2),
-                      "KGE_a": np.round(he.evaluator(he.kge, flows['sim'], flows['rec'])[2], 2),
-                      "KGE_B": np.round(he.evaluator(he.kge, flows['sim'], flows['rec'])[3], 2),
-                      "PBias": np.round(he.evaluator(he.pbias, flows['sim'], flows['rec']), 2),
-                      # 'Pearsonsr': pearsonr(flows['rec'], flows['sim'])  # PSC uses different function so columns may be ok reversed.
-                      # "Flows": flows
-                      }
+    performance_df = {
+        "NSE": np.round(he.evaluator(obj_fn=he.nse, simulations=flows['sim'], evaluation=flows['rec']), 2),
+        "RMSE": np.round(he.evaluator(obj_fn=he.rmse, simulations=flows['sim'], evaluation=flows['rec']), 2),
+        "KGE": np.round(he.evaluator(obj_fn=he.kge, simulations=flows['sim'], evaluation=flows['rec'])[0], 2),
+        "KGE_r": np.round(he.evaluator(obj_fn=he.kge, simulations=flows['sim'], evaluation=flows['rec'])[1], 2),
+        "KGE_a": np.round(he.evaluator(obj_fn=he.kge, simulations=flows['sim'], evaluation=flows['rec'])[2], 2),
+        "KGE_B": np.round(he.evaluator(obj_fn=he.kge, simulations=flows['sim'], evaluation=flows['rec'])[3], 2),
+        "PBias": np.round(he.evaluator(obj_fn=he.pbias, simulations=flows['sim'], evaluation=flows['rec']), 2),
+        # 'Pearsonsr': pearsonr(flows['rec'], flows['sim'])  # PSC uses different function so columns may be ok reversed.
+        # "Flows": flows
+    }
 
     if return_flows:
         performance_df["Flows"] = round(flows, 2)
@@ -208,8 +353,7 @@ def set_library_date(library_path, date, start):
 
 
 def edit_xml_line(filepath, oldline, newline):
-
-    # ensure lines end with newlines:
+    # Ensure lines end with newlines:
     oldline = f'{oldline}\n'.replace('\n\n', '\n')
     newline = f'{newline}\n'.replace('\n\n', '\n')
 
@@ -334,7 +478,12 @@ def visualisation_plan_remove_item(item_number, vis_file_in=str, vis_file_out=No
         return "WARNING: No lines were edited"
 
 
-def clean_visualisation_plan(vis_plan_filepath):
+def clean_visualisation_plan(vis_plan_filepath):  # , clear_level=False
+
+    # if clear_level:
+    #     for n in [6, 5, 4, 3, 2, 1]:
+    #         visualisation_plan_remove_item(item_number=n, vis_file_in=vis_plan_filepath)
+    # else:
     for n in [6, 5, 4, 3, 1]:
         visualisation_plan_remove_item(item_number=n, vis_file_in=vis_plan_filepath)
 
@@ -349,6 +498,23 @@ def clean_visualisation_plan(vis_plan_filepath):
 
 
 # --- SET UP A BASEFLOW BOUNDARY FOR SHETRAN ---
+
+def format_bhb_dates(dates: list):
+    """
+    dates: a list of dates to be converted into yyyy/mm/dd format
+    This could be combined with FlipDateFormat if you wanted.
+    """
+    # 1. Make sure that the dates are in the right format:
+    dates_fixed = [t.replace('-', '/') for t in dates]  # Swap '-' for '/'
+    # 2. Ensure the year is at the front:
+    for t in range(len(dates_fixed)):
+        parts = dates_fixed[t].split('/')
+        if len(parts[0]) < len(parts[2]):
+            dates_fixed[t] = f'{parts[2]}/{parts[1]}/{parts[0]}'
+
+    return dates_fixed
+
+
 def bhb_scrape_catchment_grid(frd_filepath):
     catchment_grid = []
     scrape_line = False
@@ -406,6 +572,10 @@ def bhb_append_vs_frames(vsd_filepath, grid_1s, grid_7s):
 def bhb_create_input_bhb(bhb_filepath, times, values):
     if len(times) != len(values):
         print("ERROR, times and values must be lists of the same length. Times should be in format 'yyyy/mm/dd'")
+
+    # Ensure the dates are in the right format:
+    times = format_bhb_dates(times)
+
     # Write the header:
     with open(bhb_filepath, 'w') as bhb:
         bhb.writelines(f"Bottom flow boundary: {len(times)}, m3s\n")
@@ -444,13 +614,17 @@ def mmPERday_to_cumecs(value):
 
 # --- RUN SHETRAN ---
 def run_SHETRAN_skip_pause(exe_filepath, rundata_filepath, print_timestep=True, force_continue=False):
+    """
+    Add params...
+    """
     if not force_continue:
         subprocess.call([exe_filepath, '-f ', rundata_filepath])
         return True
     else:
         successful_simulation = True
         # Run the exe, passing outputs and errors to process so that they can be monitored
-        with Popen([exe_filepath, '-f ', rundata_filepath], stdout=PIPE, stderr=STDOUT, text=True) as process:  # stdin=PIPE
+        with Popen([exe_filepath, '-f ', rundata_filepath], stdout=PIPE, stderr=STDOUT,
+                   text=True) as process:  # stdin=PIPE
             while successful_simulation:
                 out = process.stdout.readline().lstrip()  # .decode('utf-8')
 
@@ -478,6 +652,20 @@ def run_SHETRAN_skip_pause(exe_filepath, rundata_filepath, print_timestep=True, 
         return successful_simulation
 
 
+def simple_run_simulation(software_path, library_path):
+    """
+    This function will run the SHETRAN prepare and then run the simulation.
+    """
+    subprocess.call([software_path + "shetran-prepare-snow.exe", library_path])
+
+    run_path = os.path.join(os.path.split(library_path)[0],
+                            get_rundata_name_from_LibraryFile(library_path))
+    os.chdir(software_path)
+    run_SHETRAN_skip_pause(exe_filepath='shetran.exe', rundata_filepath=run_path,
+                           print_timestep=False, force_continue=True)
+
+
+# --- OPTIMISATION SPECIFIC FUNCTIONS ---
 def read_multiple_tables_from_csv(file_path, table_start_indicator='>'):
     with open(file_path, 'r') as file:
         lines = file.readlines()
@@ -521,14 +709,6 @@ def read_multiple_tables_from_csv(file_path, table_start_indicator='>'):
     return tables, table_names, lines
 
 
-# Function to attempt converting a string to float (for dealing with Soil Type parameter)
-def convert_to_float(value):
-    try:
-        return float(value)
-    except ValueError:
-        return value
-
-
 def set_trial_parameters(name, lower, upper, original_value, trial, method_step=None, method_log=False):
     lower = convert_to_float(lower)
     upper = convert_to_float(upper)
@@ -555,13 +735,7 @@ def find_table_from_list(table_list, table_names, table_identifier):
     return table
 
 
-def read_library_file(lib_path):
-    with open(lib_path, 'r') as file:
-        return file.readlines()
-
-
 def build_parameter_optimisation_file(library_file_path):
-
     library_file_text = read_library_file(library_file_path)
 
     output_path = library_file_path.split('Lib')[0] + 'Optimise_Parameters.csv'
@@ -597,8 +771,10 @@ def build_parameter_optimisation_file(library_file_path):
             if 'Veg' in veg_parts[0]:
                 continue
             else:
-                file.write(f"VegetationDetail,Upper,{veg_parts[0]},{veg_parts[1]},{veg_parts[2]},{veg_parts[3]},{veg_parts[4]},{veg_parts[5]},{veg_parts[6]},-\n")
-                file.write(f"VegetationDetail,Lower,{veg_parts[0]},{veg_parts[1]},{veg_parts[2]},{veg_parts[3]},{veg_parts[4]},{veg_parts[5]},{veg_parts[6]},-\n")
+                file.write(
+                    f"VegetationDetail,Upper,{veg_parts[0]},{veg_parts[1]},{veg_parts[2]},{veg_parts[3]},{veg_parts[4]},{veg_parts[5]},{veg_parts[6]},-\n")
+                file.write(
+                    f"VegetationDetail,Lower,{veg_parts[0]},{veg_parts[1]},{veg_parts[2]},{veg_parts[3]},{veg_parts[4]},{veg_parts[5]},{veg_parts[6]},-\n")
 
         # Base Flow Boundary:
         file.write('>BASE FLOW BOUNDARY,Upper or Lower Bound,Flow (mm/day),Soil Numbers to Optimise,Notes\n')
@@ -607,12 +783,13 @@ def build_parameter_optimisation_file(library_file_path):
         file.write('Soil Numbers to Optimise,-,-,-,-\n')
 
         # Objective Functions:
-        file.write('>OBJECTIVE FUNCTIONS,Percentage Weighting,Direction (maximize/minimize)\n')
+        file.write('>OBJECTIVE FUNCTIONS,Use,Direction (maximize/minimize)\n')
         file.write('Flow_NSE,True,maximize\n')
         file.write('Flow_KGE,False,maximize\n')
         file.write('Level_RMSE,False,minimize\n')
-        file.write('Level_Pearsons Coefficient,False,maximize\n')
+        file.write('Level_Pearsons_Coefficient,False,maximize\n')
         file.write('Level_KGE,False,maximize\n')
+
 
 def build_optimisation_report(completed_trials, multiobjective=False):
     # Get a list of the parameters used in the trials:
@@ -625,7 +802,8 @@ def build_optimisation_report(completed_trials, multiobjective=False):
     report = pd.DataFrame(columns=['Iteration'] + parameters_optimised + ['Performance'])
     for iteration in range(len(completed_trials)):
         report.loc[iteration, 'Iteration'] = completed_trials[iteration].number  # ID
-        report.loc[iteration, 'Performance'] = completed_trials[iteration].values if multiobjective else completed_trials[iteration].value  # Performance
+        report.loc[iteration, 'Performance'] = completed_trials[iteration].values if multiobjective else \
+            completed_trials[iteration].value  # Performance
         for k, v in completed_trials[iteration].params.items():  # Parameter values
             report.loc[iteration, k] = round(v, 4)
 
@@ -639,8 +817,14 @@ def print_best_parameters(best_trial):
     for key, value in best_trial.params.items():
         print(f'    {key}: {value}')
 
-def set_step_and_log(lo_float, up_float):
 
+def set_step_and_log(lo_float, up_float):
+    """
+    This will decide what step the parameter generator should use.
+    if the lower bound is below 1 and the upper bound is >= 100 times larger, then it will be a logarithmic step,
+    else it will be linear.
+    This seems to work as expected, although a range of 0.01-100 grows logarithmically, but then plateaus.
+    """
     # Only find step & log variables if using numbers and not strings:
     if type(lo_float) == str:  # (i.e. soil names)
         m_step = None
@@ -648,7 +832,7 @@ def set_step_and_log(lo_float, up_float):
     else:
         # Set the step to be used in the parameter selection:
         if lo_float == 0:
-            # e.g. 0-10, 0-100
+            # e.g. 0-1, 0-50
             m_step = round(up_float / 20, 4)
             m_log = False
         elif (up_float / lo_float >= 100) and (lo_float <= 1):
@@ -969,18 +1153,3 @@ def set_step_and_log(lo_float, up_float):
 #         return NSE
 #     else:
 #         return 'ERROR, no parameters to optimise. Set optimise_level or optimise_flow to True.'
-
-
-def FlipDateFormat(DateString):
-    """
-    DateString: Date with format "1985-01-01" will be returned as "01/01/1985"
-    """
-    if '-' in DateString:
-        DateString_flipped = '/'.join(list(reversed(DateString.split('-'))))
-    elif '/' in DateString:
-        DateString_flipped = '-'.join(list(reversed(DateString.split('/'))))
-    else:
-        print('Format not recognised, update function')
-
-    return DateString_flipped
-
