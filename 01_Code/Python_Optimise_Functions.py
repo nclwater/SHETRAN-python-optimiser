@@ -132,27 +132,30 @@ def extract_xml_parameter(xml_line):
     return xml_line.split('>')[1].split('<')[0]
 
 
-def FlipDateFormat(DateString, sep_character='/'):
+def SwapDateFormat(DateString, year_first=True, sep_character='/'):
     """
     DateString: Date with format "1985-01-01" will be returned as "01/01/1985" ad vise versa
-    This could be combined with format_bhb_dates if you wanted.
+    This could be combined with SwapDateFormat_list if you wanted.
     """
 
     # --- New method:
     # Swap non-numerics to '-'
     DateString = re.sub("[^0-9.]", '-', DateString)
-    # Split on '-' and rejoin, reversed, seperated by the desired character:
-    DateString_flipped = sep_character.join(list(reversed(DateString.split('-'))))
-
-    # --- Old method:
-    # if '-' in DateString:
-    #     DateString_flipped = '/'.join(list(reversed(DateString.split('-'))))
-    # elif '/' in DateString:
-    #     DateString_flipped =
-    # else:
-    #     print('Format not recognised, update function')
+    # Split on '-' so that we can see whether year or day is first:
+    parts = DateString.split('-')
+    # Rejoin, potentially reversed, seperated by the desired character:
+    if (year_first & (len(parts[0]) < len(parts[2]))) or (not year_first & (len(parts[0]) > len(parts[2]))):
+        DateString_flipped = sep_character.join(list(reversed(DateString.split('-'))))
+    else:
+        DateString_flipped = sep_character.join(list(DateString.split('-')))
 
     return DateString_flipped
+
+
+def to_date(date):
+    formatted_date = SwapDateFormat(DateString=date, year_first=True, sep_character='/')
+    date_date = datetime.strptime(formatted_date, "%Y/%m/%d")
+    return date_date
 
 
 def get_library_date(filepath, start=True):
@@ -183,9 +186,9 @@ def get_rundata_name_from_LibraryFile(library_path):
     return run_name
 
 
-def crop_simulation_start(library_path, start_date, buffer_days=365*2):
+def crop_simulation_start(library_path, start_date, buffer_days=0):
     """
-    TODO - make sure that this works and see whether just reading (skipping rows and and writing as pandas dataframe is more efficient).
+    TODO - make sure that this works and see whether just reading (skipping rows) and and writing as pandas dataframe is more efficient.
     WARNING - do not use this on files that you do not mind changing!
     Remove the start of the simulation by cropping (deleting) met data and changing the library file start date.
     This is designed for optimisation simulations run in parallel where the simulation data is copied to a new
@@ -200,19 +203,17 @@ def crop_simulation_start(library_path, start_date, buffer_days=365*2):
              supplying a date representing the beginning of the calibration period and you want to ensure there is
              an appropriate spinup period used before this.
     """
-    # Get the original simulation start date from the library file:
-    library_start = format_bhb_dates([get_library_date(library_path)])[0]
-    # print("library_start:", library_start)
 
     # Read in the library file and extract the met data file names:
     library_text = read_library_file(library_path)
     met_inputs = [line for line in library_text if '.csv</' in line]
     met_inputs = list(set([extract_xml_parameter(met_input) for met_input in met_inputs]))  # (Remove duplicates)
 
+    # Get the original simulation start date from the library file:
+    d1 = to_date(get_library_date(library_path))
+    d2 = to_date(start_date)
     # Get the difference between the two dates:
-    d1 = datetime.strptime(library_start, "%Y/%m/%d")
-    d2 = datetime.strptime(start_date, "%Y/%m/%d")
-    # Ff the desired start if after the pre-set start then run through the met data, read it, crop it, and write it:
+    # If the desired start if after the pre-set start then run through the met data, read it, crop it, and write it:
     d_diff = (d2 - d1).days - buffer_days
     # TODO - add another factor above that relates to the size of the catchment as it might not be worth cropping.
     if d_diff > 0:
@@ -240,7 +241,8 @@ def crop_simulation_start(library_path, start_date, buffer_days=365*2):
             # end = time.time()
             # print(end - start)
 
-        set_library_date(library_path, FlipDateFormat(start_date), start=True)
+        print(f'setting library start date: {SwapDateFormat(start_date)}, {library_path}')
+        set_library_date(library_path, SwapDateFormat(start_date), start=True)
 
 
 # --- CALCULATE OBJECTIVE FUNCTIONS ---
@@ -499,20 +501,13 @@ def clean_visualisation_plan(vis_plan_filepath):  # , clear_level=False
 
 # --- SET UP A BASEFLOW BOUNDARY FOR SHETRAN ---
 
-def format_bhb_dates(dates: list):
+def SwapDateFormat_list(dates: list):
     """
     dates: a list of dates to be converted into yyyy/mm/dd format
-    This could be combined with FlipDateFormat if you wanted.
+    Essentially the only difference between this and SwapDateFormat is that this is on a list...
     """
-    # 1. Make sure that the dates are in the right format:
-    dates_fixed = [t.replace('-', '/') for t in dates]  # Swap '-' for '/'
-    # 2. Ensure the year is at the front:
-    for t in range(len(dates_fixed)):
-        parts = dates_fixed[t].split('/')
-        if len(parts[0]) < len(parts[2]):
-            dates_fixed[t] = f'{parts[2]}/{parts[1]}/{parts[0]}'
 
-    return dates_fixed
+    return [SwapDateFormat(date, True, '/') for date in dates]
 
 
 def bhb_scrape_catchment_grid(frd_filepath):
@@ -574,7 +569,7 @@ def bhb_create_input_bhb(bhb_filepath, times, values):
         print("ERROR, times and values must be lists of the same length. Times should be in format 'yyyy/mm/dd'")
 
     # Ensure the dates are in the right format:
-    times = format_bhb_dates(times)
+    times = SwapDateFormat_list(times)
 
     # Write the header:
     with open(bhb_filepath, 'w') as bhb:
