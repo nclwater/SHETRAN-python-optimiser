@@ -26,6 +26,9 @@ TODO --- Planned Development Steps ---
     - Check the KGE level calibration is working or whether you need to use RMSE to get the approximate level correct.
     - See whether it works well on the 3D geology and superficial deposits, then ask for new BGS data.
     - Fix the issue with Pearson's R - add it back in and test - think it is problem with NAs.
+    - Update the Baseflow boundary - change it from affecting the whole simulation to just the groundwater cells.
+        > Change it so that it reads the grid from the VSD file not FRD
+        > Apply it only to the desired column types (in the VSD or soil/library files).
 
 TODO --- Simulations ---
     - Analyse the results from 1001 to improve optimisation.
@@ -66,14 +69,14 @@ root = 'C:/BenSmith/'
 
 # Set to True if you want to troubleshoot or test parameter changes without running SHETRAN:
 TROUBLESHOOTING_run_as_test = False
-TROUBLESHOOTING_keep_simulation = True
+TROUBLESHOOTING_keep_simulation = False
 TROUBLESHOOTING_print_timestep = False
 
 # Set the number of processes to use (only applies if running on the blades (it will be 1 local PCs):
 Blade_Cores = 25
 
 # Set the number of trials (i.e. simulations to run):
-number_of_trials = 5
+number_of_trials = 150
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
 Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_SWGW - 43018/'
@@ -87,20 +90,10 @@ Uncalibrated_LibraryFile_Name = f'{simulation_name}_LibraryFile.xml'
 # Set the file path to the CSV containing the optimisation parameters:
 optimisation_parameter_path = f'{Uncalibrated_Simulation_Folder}{simulation_name}_Optimise_Parameters.csv'
 
-# ---  SET DATES --- Move this to the Optimise CSV file
-
-# Date_Flow_Cal_Start = "1992-01-01"  # "1991-10-26"
-# Date_Flow_Cal_End   = "1993-12-31"  # "1991-12-31"
-#
-# Date_Flow_Val_Start = "1994-01-01"  # "1991-12-31"`
-# Date_Flow_Val_End   = "1995-12-31"  # "1992-04-01"
-
-# Date_Level_Cal_Start = "1992-01-01"
-# Date_Level_Cal_End   = "1995-12-31"
+# ---  SET SIMULATION START DATE ---
 
 # If you would like to crop the simulation, set the simulation start date as different to the existing one (include spinup):
 Optimisation_simulation_start_date = '1990-01-01'  # 'yyyy-mm-dd'
-
 
 # Get the location of the SHETRAN executables. This depends on whether you're running on your laptop or Blade 1:
 blade = True if 'CEG-B0' in os.environ['COMPUTERNAME'] else False
@@ -151,7 +144,8 @@ if len(level_file_name) > 0:
 
 # --- LOAD IN THE BASEFLOW DATA TABLE ---
 baseflow_table = find_table_from_list(tables, table_names, 'Base')
-baseflow_soils = baseflow_table.loc[baseflow_table.iloc[:, 0] == 'Soil Numbers to Optimise', 'Soil Numbers to Optimise'].values[0]
+baseflow_soils = baseflow_table.loc[baseflow_table.iloc[:, 0] == 'Soil Numbers to Optimise', 'Soil_Numbers'].values[0]
+baseflow_soils = baseflow_soils.split(';')
 
 # --- LOAD IN THE OBJECTIVE FUNCTION TABLE ---
 objective_params = find_table_from_list(tables, table_names, 'OBJECTIVE')
@@ -164,12 +158,10 @@ for i in range(len(objective_params.iloc[:, 0])):
 
 # --- CHECK DATES MAKE SENSE --- These will be used to crop the simulation (and specify calibration/validation periods)
 # Get the earliest and latest dates - these will be used to crop the simulation around the optimisation period:
-min_date = min([Date_Flow_Cal_Start, Date_Flow_Cal_End,
-                Date_Flow_Val_Start, Date_Flow_Val_End,
-                Date_Level_Cal_Start, Date_Level_Cal_End])
-max_date = max([Date_Flow_Cal_Start, Date_Flow_Cal_End,
-                Date_Flow_Val_Start, Date_Flow_Val_End,
-                Date_Level_Cal_Start, Date_Level_Cal_End])
+date_list = [Date_Flow_Cal_Start, Date_Flow_Cal_End, Date_Flow_Val_Start,
+             Date_Flow_Val_End, Date_Level_Cal_Start, Date_Level_Cal_End]
+min_date = min(date_list)
+max_date = max(date_list)
 
 if min_date < Optimisation_simulation_start_date:
     print('--- WARNING --- CALIBRATION PERIOD EARLIER THAN MODEL START DATE (Optimisation_simulation_start_date) ---')
@@ -294,7 +286,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     original_model_end = SwapDateFormat(get_library_date(new_library_file, start=False), True, '-')
     # If running on the Blade, you can overwrite the duplicated met inputs and edit the model start time:
     if blade:
-        # if Optimisation_simulation_start_date > format_bhb_dates([get_library_date(new_library_file)])[0]:
+        # if Optimisation_simulation_start_date > format_bfb_dates([get_library_date(new_library_file)])[0]:
         if to_date(Optimisation_simulation_start_date) > to_date(get_library_date(new_library_file)):
             # print(f'Cropping model start to {Optimisation_simulation_start_date}')
             crop_simulation_start(new_library_file, Optimisation_simulation_start_date, buffer_days=0)
@@ -335,13 +327,15 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         # Add the baseflow parameter to the simulation:
         # Troubleshooting: both dates must be yyyy/mm/dd.
         if base_flow_parameter != '0':
-            bhb_add_SHETRAN_baseflow_boundary(vsdfilepath=f"{simulation_folder}input_{simulation_name}_vsd.txt",
-                                              frdfilepath=f"{simulation_folder}input_{simulation_name}_frd.txt",
-                                              bhbfilepath=f"{simulation_folder}input_{simulation_name}_bhb.txt",
-                                              rundatafilepath=f"{simulation_folder}rundata_{simulation_name}.txt",
-                                              bhb_times=[Optimisation_simulation_start_date, "2080/12/31"],  # Set flow period if desired.
-                                              bhb_values=[mmPERday_to_cumecs(float(base_flow_parameter)),
-                                                          mmPERday_to_cumecs(float(base_flow_parameter))])
+            bfb_add_SHETRAN_baseflow_boundary(
+                vsdfilepath=f"{simulation_folder}input_{simulation_name}_vsd.txt",
+                # frdfilepath=f"{simulation_folder}input_{simulation_name}_vsd.txt",
+                bfbfilepath=f"{simulation_folder}input_{simulation_name}_bfb.txt",
+                rundatafilepath=f"{simulation_folder}rundata_{simulation_name}.txt",
+                bfb_times=[Optimisation_simulation_start_date, "2080/12/31"],  # Set flow period if desired.
+                bfb_values=[mmPERday_to_cumecs(float(base_flow_parameter)),
+                            mmPERday_to_cumecs(float(base_flow_parameter))],
+                baseflow_soils=baseflow_soils)
 
     #  --- RUN SHETRAN SIMULATION ---
 
@@ -353,7 +347,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     else:
         os.chdir(software)  # For some reason SHETRAN often needs to be run from the software path!
         successful_simulation = run_SHETRAN_skip_pause(
-            exe_filepath='shetran.exe',
+            exe_filepath='Shetran_20250423.exe',  # Shetran_20250423 will output a groundwater time series if asked.
             rundata_filepath=f"{simulation_folder}rundata_{simulation_name}.txt",
             print_timestep=print_timestep, force_continue=True)
 
@@ -393,8 +387,6 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                     target_level.index = pd.to_datetime(target_level.index)
 
                     # Calculate the RMSE using the raw timeseries data:
-                    # d1 = "1985-01-01"
-                    # d2 = "1990-01-01"
 
                     # Method 1 - raw datasets
                     Level_obj = obj_functions(recorded_discharge=target_level, simulated_discharge=gwl,

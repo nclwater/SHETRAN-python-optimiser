@@ -566,33 +566,118 @@ def SwapDateFormat_list(dates: list):
     return [SwapDateFormat(date, True, '/') for date in dates]
 
 
-def bhb_scrape_catchment_grid(frd_filepath):
+def bfb_scrape_catchment_grid(vsd_filepath):
     catchment_grid = []
     scrape_line = False
-    with open(frd_filepath, 'r') as frd:
-        lines = frd.readlines()
+    with open(vsd_filepath, 'r') as vsd:
+        lines = vsd.readlines()
     for line in lines:
-        if line.startswith(":FR34"):
+        if line.startswith(':VS08c'):  # (":FR34"):
             scrape_line = True
             continue
-        if line.startswith(":FR35"):
+        if line.startswith(':VS10'):  # ":FR35"):
             scrape_line = False
         if scrape_line:
             catchment_grid.append(line)
     return catchment_grid
 
+def bfb_create_baseflow_grid(soil_types:list, vsd_filepath, active_cell_value):
+    """
+    The FRD file has a simple grid of 1's and 0's that are used to determine whether a cell is in the domain.
+    The VSD file has a grid of column IDs that have details on their contents in the frame above. We need to check
+     which soil columns contain the soil types that we want to apply the baseflow boundary to (listed in
+     XXX_Optimise_Parameters.csv). We will then apply this filter to the grid extracted using bfb_scrape_catchment_grid.
+    """
+    # 1. Get the grid:
+    vsd_grid = bfb_scrape_catchment_grid(vsd_filepath)
 
-def bhb_update_catchment_grid(existing_grid, old_value, new_value):
-    new_grid = []
-    for line_number in range(len(existing_grid)):
-        rev_line_number = len(existing_grid) - line_number
-        line_split = (existing_grid[line_number].split(f" {str(rev_line_number)} "))
-        new_grid.append(
-            f"{line_split[0]} {str(rev_line_number)} {line_split[1].replace(str(old_value), str(new_value))}")
-    return new_grid
+    # 2. Get the lookup values for the grid:
+    VSD_catagories = []
+    for soil_type in soil_types:
+        VSD_catagories.extend(find_vds_soil_categories(vsd_filepath, soil_type))
+
+    # 3. Swap grid values to 0s and 6s
+    vsd_grid_modified = modify_vsd_grid(vsd_grid, VSD_catagories, active_cell_value)
+
+    return vsd_grid_modified
 
 
-def bhb_add_VS11_flowboundary(vsd_filepath):
+def find_vds_soil_categories(vsd_filepath, target_value):
+    """
+    This code will look through the vsd file in frame :VS08a and return the soil column IDs that have base geologies
+     matching those specified in the optimisation parameters csv. This could also be done using the <SoilDetails> part
+     of the Library file.
+
+    target_value should be a single string or integer - representing a soil column. You can look these up in the VSD
+     and library files.
+    """
+    with open(vsd_filepath, 'r') as file:
+        lines = file.readlines()
+
+    # Get start and end lines of the :VS08a section
+    start_idx = next(i for i, line in enumerate(lines) if line.strip().startswith(':VS08a'))
+    end_idx = next(i for i, line in enumerate(lines) if line.strip().startswith(':VS08c'))
+    data_lines = lines[start_idx-1 + 2:end_idx]
+    # print(data_lines)
+
+    # Check each 3-line group
+    matching_categories = []
+    for i in range(0, len(data_lines), 3):
+        # Stop the loop on the last line:
+        if i + 1 >= len(data_lines):
+            break
+        category_line = data_lines[i].strip().split()
+        second_line = data_lines[i + 1].strip().split()
+
+        if second_line[0] == target_value or int(second_line[0]) == target_value:
+            matching_categories.append(int(category_line[0]))
+
+    return matching_categories
+
+
+
+# def bfb_update_catchment_grid(existing_grid, old_value, new_value):
+#     """
+#     Made redundant by modify_vsd_grid
+#     """
+#     new_grid = []
+#     for line_number in range(len(existing_grid)):
+#         rev_line_number = len(existing_grid) - line_number
+#         line_split = (existing_grid[line_number].split(f" {str(rev_line_number)} "))
+#         new_grid.append(
+#             f"{line_split[0]} {str(rev_line_number)} {line_split[1].replace(str(old_value), str(new_value))}")
+#     return new_grid
+
+
+def modify_vsd_grid(grid_lines, matching_categories, active_cell_value):
+    """
+    active cell value should be a 6 or a 1 for :VS17 and :VS18 respectively
+    """
+    modified_lines = []
+
+    for line in grid_lines:
+        # Separate the row number and the grid data
+        row_number = line[:7]  # includes spaces to preserve alignment
+        grid_data = line[7:].strip()
+
+        # Replace each character in the grid data
+        new_grid_data = ""
+        for char in grid_data:
+            if char.isdigit():
+                if int(char) in matching_categories:
+                    new_grid_data += active_cell_value
+                else:
+                    new_grid_data += "0"
+            else:
+                new_grid_data += char  # keep any non-digit characters unchanged
+
+        # Recombine the row number and modified grid
+        modified_lines.append(f"{row_number} {new_grid_data}\n")
+
+    return modified_lines
+
+
+def bfb_add_VS11_flowboundary(vsd_filepath):
     # This adds a 1 in the NVSBF slot of the VSD vs11 - this means that there is 1 base flow boundary.
     with open(vsd_filepath, 'r') as vsd:
         lines = vsd.readlines()
@@ -610,17 +695,17 @@ def bhb_add_VS11_flowboundary(vsd_filepath):
                 continue
 
 
-def bhb_append_vs_frames(vsd_filepath, grid_1s, grid_7s):
+def bfb_append_vs_frames(vsd_filepath, grid_1s, grid_6s):
     with open(vsd_filepath, 'a') as vsd:
-        vsd.writelines(":VS17 - grid of types of head boundary conditions\n")
-        for line in grid_7s:
+        vsd.writelines(":VS17 - grid of types of head boundary conditions\n")  # 6s mean that there is a flow boundary
+        for line in grid_6s:
             vsd.writelines(line)
-        vsd.writelines(":VS18 - grid categories of head boundary conditions\n")
+        vsd.writelines(":VS18 - grid categories of head boundary conditions\n")  # 1s mean user defined.
         for line in grid_1s:
             vsd.writelines(line)
 
 
-def bhb_create_input_bhb(bhb_filepath, times, values):
+def bfb_create_input_bfb(bfb_filepath, times, values):
     if len(times) != len(values):
         print("ERROR, times and values must be lists of the same length. Times should be in format 'yyyy/mm/dd'")
 
@@ -628,40 +713,13 @@ def bhb_create_input_bhb(bhb_filepath, times, values):
     times = SwapDateFormat_list(times)
 
     # Write the header:
-    with open(bhb_filepath, 'w') as bhb:
-        bhb.writelines(f"Bottom flow boundary: {len(times)}, m3s\n")
+    with open(bfb_filepath, 'w') as bfb:
+        bfb.writelines(f"Bottom flow boundary: {len(times)}, m3s\n")
         # Write the flows:
         for entry in range(len(times)):
             string = times[entry].replace('/', '\t')
-            bhb.writelines(f"{string}\t0\t0\t{values[entry]}\n")
+            bfb.writelines(f"{string}\t0\t0\t{values[entry]}\n")
 
-
-# def edit_RunData_line(rundata_filepath, element_number, entry, element_text=''):
-#     """
-#     This will edit the lune underneath an existing frame number.
-#     Next edit will be to make it add missing element numbers and content.
-#     element_text is the text after an element number that is used for your description (between *s below):
-#         21: *potential evaporation data*
-#     """
-#     edited = False
-#     # Read file in read mode 'r'
-#     with open(rundata_filepath, 'r') as file:
-#         lines = file.readlines()
-#     # Run through the contents and overwrite the relevant line with the new content, else write the existing line:
-#     with open(rundata_filepath, 'w') as file:
-#         for line in lines:
-#             if line.startswith(str(element_number) + ":"):
-#                 file.writelines(line)
-#                 file.writelines(entry)  # This must not have an empty line beneath it.
-#                 edited=True
-#             else:
-#                 file.writelines(line)
-#
-#         # If the edit has not been made then the frame number was not already in the rundata file. Therefore append it.
-#         # TODO - it would be nice if these additional lines were in order... but that isn't important.
-#         if not edited:
-#             file.writelines(f'{element_number}: {element_text}\n')
-#             file.writelines(entry)
 
 def edit_RunData_line(rundata_filepath, element_number, description, filename):
     # Read the file contents
@@ -708,14 +766,15 @@ def edit_RunData_line(rundata_filepath, element_number, description, filename):
             file.write(fname + '\n')
 
 
-def bhb_add_SHETRAN_baseflow_boundary(vsdfilepath, frdfilepath, bhbfilepath, bhb_times, bhb_values, rundatafilepath):
-    bhb_add_VS11_flowboundary(vsd_filepath=vsdfilepath)
-    grid1s = bhb_scrape_catchment_grid(frd_filepath=frdfilepath)
-    grid7s = bhb_update_catchment_grid(existing_grid=grid1s, old_value=1, new_value=7)
-    bhb_append_vs_frames(vsd_filepath=vsdfilepath, grid_1s=grid1s, grid_7s=grid7s)
-    bhb_create_input_bhb(bhb_filepath=bhbfilepath, times=bhb_times, values=bhb_values)
+def bfb_add_SHETRAN_baseflow_boundary(vsdfilepath, bfbfilepath, bfb_times, bfb_values, rundatafilepath, baseflow_soils):
+    bfb_add_VS11_flowboundary(vsd_filepath=vsdfilepath)
+    grid1s = bfb_create_baseflow_grid(baseflow_soils, vsdfilepath, '1'),  # bfb_scrape_catchment_grid(vsd_filepath=vsdfilepath)
+    grid6s = bfb_create_baseflow_grid(baseflow_soils, vsdfilepath, '6')
+    bfb_append_vs_frames(vsd_filepath=vsdfilepath, grid_1s=grid1s, grid_6s=grid6s)
+    bfb_create_input_bfb(bfb_filepath=bfbfilepath, times=bfb_times, values=bfb_values)
     edit_RunData_line(rundata_filepath=rundatafilepath, element_number=35,
-                      description='column base flow boundary condition (BFB)', filename=os.path.split(bhbfilepath)[-1])
+                      description='column base flow boundary condition (BFB)',
+                      filename=os.path.split(bfbfilepath)[-1])
 
 
 def mmPERday_to_cumecs(value):
@@ -887,7 +946,7 @@ def build_parameter_optimisation_file(library_file_path):
                     f"VegetationDetail,Lower,{veg_parts[0]},{veg_parts[1]},{veg_parts[2]},{veg_parts[3]},{veg_parts[4]},{veg_parts[5]},{veg_parts[6]},-\n")
 
         # Base Flow Boundary:
-        file.write('>BASE FLOW BOUNDARY,Upper or Lower Bound,Flow (mm/day),Soil Numbers to Optimise,Notes\n')
+        file.write('>BASE FLOW BOUNDARY,Upper or Lower Bound,Flow (mm/day),Soil_Numbers,Notes\n')
         file.write('Base Flow Boundary,Upper,-9999,-,-\n')
         file.write('Base Flow Boundary,Lower,-9999,-,-\n')
         file.write('Soil Numbers to Optimise,-,-,-,-\n')
@@ -1148,12 +1207,12 @@ def set_step_and_log(lo_float, up_float):
 #
 #         # Add the baseflow parameter to the simulation:
 #         if base_flow_parameter != '0':
-#             bhb_add_SHETRAN_baseflow_boundary(vsdfilepath=f"{simulation_folder}input_{simulation_name}_vsd.txt",
+#             bfb_add_SHETRAN_baseflow_boundary(vsdfilepath=f"{simulation_folder}input_{simulation_name}_vsd.txt",
 #                                               frdfilepath=f"{simulation_folder}input_{simulation_name}_frd.txt",
-#                                               bhbfilepath=f"{simulation_folder}input_{simulation_name}_bhb.txt",
+#                                               bfbfilepath=f"{simulation_folder}input_{simulation_name}_bfb.txt",
 #                                               rundatafilepath=f"{simulation_folder}rundata_{simulation_name}.txt",
-#                                               bhb_times=["1980/01/01", "2080/12/30"],  # Set flow period if desired.
-#                                               bhb_values=[mmPERday_to_cumecs(float(base_flow_parameter)),
+#                                               bfb_times=["1980/01/01", "2080/12/30"],  # Set flow period if desired.
+#                                               bfb_values=[mmPERday_to_cumecs(float(base_flow_parameter)),
 #                                                           mmPERday_to_cumecs(float(base_flow_parameter))])
 #
 #     #  --- RUN SHETRAN SIMULATION ---
