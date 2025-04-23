@@ -15,28 +15,9 @@ There is a yml file there and in the 01_Code folder that can be used for recreat
     2. conda env create --prefix C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise --file SHETRAN_Optimise_env_export.yml
 
 TODO --- Fixes ---
-    - The groundwater output isn't writing - this is an error: TypeError: Invalid comparison between dtype=int64 and str
+    -
 
-    [W 2025-04-19 10:05:21,821] Trial 18 failed with parameters: because of the following error: TypeError('Invalid comparison between dtype=int64 and str').
-  File "Python_Optimise - v3 CSV.py", line 381, in objective_SHETRAN_MultiObjecive
-    # d1 = "1985-01-01"
-  File "S:\02 - Python Optimiser\01_Code\Python_Optimise_Functions.py", line 280, in obj_functions
-    if len(period) == 2:
-  File "C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise\lib\site-packages\pandas\core\ops\common.py", line 81, in new_method
-    return method(self, other)
-  File "C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise\lib\site-packages\pandas\core\arraylike.py", line 60, in __ge__
-    return self._cmp_method(other, operator.ge)
-  File "C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise\lib\site-packages\pandas\core\indexes\range.py", line 964, in _cmp_method
-    return super()._cmp_method(other, op)
-  File "C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise\lib\site-packages\pandas\core\indexes\base.py", line 6783, in _cmp_method
-    result = ops.comparison_op(self._values, other, op)
-  File "C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise\lib\site-packages\pandas\core\ops\array_ops.py", line 290, in comparison_op
-    return invalid_comparison(lvalues, rvalues, op)
-  File "C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise\lib\site-packages\pandas\core\ops\invalid.py", line 36, in invalid_comparison
-    raise TypeError(f"Invalid comparison between dtype={left.dtype} and {typ}")
-TypeError: Invalid comparison between dtype=int64 and str
-
-TODO Planned Development Steps:
+TODO --- Planned Development Steps ---
     - Perfect the groundwater calibration
         > Change BFB so that it only affects cells with groundwater flow and so that it reflects K.
     - Do a multi objective surface water calibration using NSE and LogNSE (or KGE).
@@ -46,13 +27,11 @@ TODO Planned Development Steps:
     - See whether it works well on the 3D geology and superficial deposits, then ask for new BGS data.
     - Fix the issue with Pearson's R - add it back in and test - think it is problem with NAs.
 
-TODO Simulations:
-    -
+TODO --- Simulations ---
+    - Analyse the results from 1001 to improve optimisation.
 
-TODO Improvements:
-    - Analyse the results from 1001 to make it better.
+TODO --- Improvements ---
     - Consider using river baseflow as calibration data to get the GW correct.
-    - Write code to do groundwater calibration and then test against Steve's.
     - Make the first simulation be the original.
     - Build in a check that there is recorded data in the calibration period.
     - Consider changing initial starting water depth.
@@ -63,7 +42,6 @@ TODO Improvements:
     - Find out whether you can output the study object for further investigation / future improvements.
     - Set it so that calibration and validation periods can be taken from the CSV.
     - Make a column name checker.
-    - Take simulated groundwater start date from library file.
     - Consider adapting to enable deeper geology, but maybe this is separate step.
     - Can you do some cluster analysis on the results?
     - Consider changing KGE to its components and a multi objective optimisation.
@@ -86,9 +64,10 @@ import pandas as pd
 # root = 'O:/02_Simulations/Fortran Comparison/'
 root = 'C:/BenSmith/'
 
-# Set to True if you want to test parameter changes without running SHETRAN:
+# Set to True if you want to troubleshoot or test parameter changes without running SHETRAN:
 TROUBLESHOOTING_run_as_test = False
-TROUBLESHOOTING_keep_simulation = False
+TROUBLESHOOTING_keep_simulation = True
+TROUBLESHOOTING_print_timestep = False
 
 # Set the number of processes to use (only applies if running on the blades (it will be 1 local PCs):
 Blade_Cores = 25
@@ -109,13 +88,6 @@ Uncalibrated_LibraryFile_Name = f'{simulation_name}_LibraryFile.xml'
 optimisation_parameter_path = f'{Uncalibrated_Simulation_Folder}{simulation_name}_Optimise_Parameters.csv'
 
 # ---  SET DATES --- Move this to the Optimise CSV file
-
-# todo - GET THIS FROM THE LIBRARY FILE LATER AS YOU HAVE DUPLICATED
-# # Date_Model_Start = "2004-06-01"
-# Date_Model_Start = SwapDateFormat(
-#     get_library_date(
-#         os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name),
-#         start=True))
 
 Date_Flow_Cal_Start = "1992-01-01"  # "1991-10-26"
 Date_Flow_Cal_End   = "1993-12-31"  # "1991-12-31"
@@ -177,6 +149,8 @@ if len(level_file_name) > 0:
     level_file_path = level_file_path if len(level_file_path) > 2 else Uncalibrated_Simulation_Folder
     target_level = load_recorded_level(os.path.join(level_file_path, level_file_name))
 
+    GW_element = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]
+
 # --- LOAD IN THE BASEFLOW DATA TABLE ---
 baseflow_table = find_table_from_list(tables, table_names, 'Base')
 baseflow_soils = baseflow_table.loc[baseflow_table.iloc[:, 0] == 'Soil Numbers to Optimise', 'Soil Numbers to Optimise'].values[0]
@@ -193,7 +167,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                                     Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name, simulation_name,
                                     Optimisation_output_folder, Optimisation_Tracker_path,
                                     obj_function_results, software,
-                                    run_as_test=False, blade=False):  #, optimise_level=False, optimise_flow=True):
+                                    print_timestep=False, run_as_test=False, blade=False,):  #, optimise_level=False, optimise_flow=True):
 
     # --- SET UP THE TRIAL SIMULATION ---
 
@@ -310,12 +284,12 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     if blade:
         # if Optimisation_simulation_start_date > format_bhb_dates([get_library_date(new_library_file)])[0]:
         if to_date(Optimisation_simulation_start_date) > to_date(get_library_date(new_library_file)):
-            print(f'Cropping model start to {Optimisation_simulation_start_date}')
+            # print(f'Cropping model start to {Optimisation_simulation_start_date}')
             crop_simulation_start(new_library_file, Optimisation_simulation_start_date, buffer_days=0)
     # Change the simulation end date if this is beyond the final calibration/validation date:
     if to_date(original_model_end) > to_date(max_date):
-        print(f'Cropping model end to {max_date}')
-        set_library_date(new_library_file, SwapDateFormat(max_date, year_first=False), start=False)
+        # print(f'Cropping model end to {max_date}')
+        set_library_date(new_library_file, max_date, start=False)
 
 
 
@@ -330,6 +304,14 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
 
     # --- ADD BASEFLOW BOUNDARY ---
     if optimise_level:
+
+        # Setup a groundwater output to calibrate against:
+        add_groundwater_output_to_rundata(
+            element_numbers=GW_element,
+            groundwater_points_filepath=os.path.join(simulation_folder, 'input_GW_element_numbers.txt'),
+            rundata_filepath=os.path.join(simulation_folder, get_rundata_name_from_LibraryFile(new_library_file)))
+
+
         # Create a baseflow parameter:
         base_flow_parameter = set_trial_parameters(
             name="base_flow_boundary",  # mm/day, converted later to cumecs)
@@ -361,7 +343,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         successful_simulation = run_SHETRAN_skip_pause(
             exe_filepath='shetran.exe',
             rundata_filepath=f"{simulation_folder}rundata_{simulation_name}.txt",
-            print_timestep=False, force_continue=True)
+            print_timestep=print_timestep, force_continue=True)
 
         # --- GENERATE OBJECTIVE FUNCTION VALUES ---
         if successful_simulation:
@@ -390,10 +372,9 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             if optimise_level:
                 # Load in the simulated groundwater level:
                 if len(level_file_name) > 0:
-                    gwl = load_shetran_h5(
-                        h5_path=f'{simulation_folder}output_{simulation_name}_shegraph.h5',
-                        element_number=int(data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]),
-                        h5_variable='  1 ph_depth', start_date=SwapDateFormat(Optimisation_simulation_start_date))
+                    gwl = load_shetran_h5(h5_path=f'{simulation_folder}output_{simulation_name}_shegraph.h5',
+                                          element_number=int(GW_element), h5_variable='  1 ph_depth',
+                                          start_date=Optimisation_simulation_start_date)
 
                     # Change the index to date time so that we can subset more easily prior to the obj_functions:
                     gwl.index = pd.to_datetime(gwl.index)
@@ -495,6 +476,7 @@ study_parameters = partial(objective_SHETRAN_MultiObjecive,
                            Optimisation_output_folder=Optimisation_output_folder,
                            obj_function_results=obj_function_names,
                            software=software,
+                           print_timestep=TROUBLESHOOTING_print_timestep,
                            blade=blade,
                            run_as_test=TROUBLESHOOTING_run_as_test)
 

@@ -51,6 +51,7 @@ def load_shetran_regular_discharge(flow_path, st=None):
 
 def load_shetran_h5(h5_path, element_number, h5_variable=None, start_date='01/01/1980'):
     # This will only read outputs that are in list form (not grid).
+    # It also uses SwapDateFormat so that most (all?) types of date string should work.
 
     # Open the H5 file:
     with h5py.File(h5_path, 'r', driver='core') as hf:
@@ -97,7 +98,7 @@ def load_shetran_h5(h5_path, element_number, h5_variable=None, start_date='01/01
             h5_timeseries = abs(h5_timeseries[direction, :])
 
         # Convert the hours into a date:
-        start_date = datetime.strptime(start_date, '%d/%m/%Y').date()
+        start_date = datetime.strptime(SwapDateFormat(start_date, True, '/'), '%Y/%m/%d').date()
         h5_dates = [start_date + timedelta(hours=int(t)) for t in h5_time]
 
         # Convert into dataframe:
@@ -241,8 +242,8 @@ def crop_simulation_start(library_path, start_date, buffer_days=0):
             # end = time.time()
             # print(end - start)
 
-        print(f'setting library start date: {SwapDateFormat(start_date)}, {library_path}')
-        set_library_date(library_path, SwapDateFormat(start_date), start=True)
+        # print(f'setting library start date: {SwapDateFormat(start_date)}, {library_path}')
+        set_library_date(library_path, start_date, start=True)
 
 
 # --- CALCULATE OBJECTIVE FUNCTIONS ---
@@ -347,6 +348,7 @@ def edit_xml_variable(filepath, variable, value):
 def set_library_date(library_path, date, start):
     # date: str - "dd/mm/yyyy"
     # start: True or False depending on whether you want to edit the start or the end date
+    date = SwapDateFormat(date, year_first = False, sep_character='/')
     values = date.split("/")
     prefix = "Start" if start else "End"
     edit_xml_variable(filepath=library_path, variable=prefix + "Day", value=values[0])
@@ -499,6 +501,60 @@ def clean_visualisation_plan(vis_plan_filepath):  # , clear_level=False
         file_in=vis_plan_filepath)
 
 
+def add_groundwater_output_to_rundata(element_numbers, groundwater_points_filepath, rundata_filepath):
+    """
+    This function will write inputs that allow us to output groundwater levels directly to text files.
+    This saves having to load groundwater level data from the H5 file and is done by creating a text file
+     containing the element number(s) we are interested in:
+        water-table.txt:
+            element number
+            number_of_points 2
+            29
+            32
+     These are then accessed via a link in the rundata.txt file:
+        52: Water Table points
+        water-table.txt
+     Timeseries are then returned through a text file:
+        output_WaterTable_Element29.txt:
+            Time(hours), Water Table depth (m below ground)
+              0.03,      0.00
+             24.11,      0.00
+             48.11,      0.00
+
+     This will also need item 51 adding in.
+
+     TODO: This currently only works with a single element number, it would be good to do it with multiple.
+
+     element_numbers: String or list of strings.
+    """
+
+    # 0. Misc...
+    number_of_outputs = isinstance(element_numbers, list)
+    if number_of_outputs:
+        number_of_outputs = len(element_numbers)
+    else:
+        number_of_outputs = 1
+
+    # 1. Create text file containing the element numbers:
+    with open(groundwater_points_filepath, "w") as file:
+        file.write("element number\n")
+        file.write(f"number_of_points {number_of_outputs}\n")
+        if number_of_outputs > 1:
+            for element in element_numbers:
+                file.write(f"{element}\n")
+        else:
+            file.write(f"{element_numbers}\n")
+
+    # 2. Create the link in the rundata.txt
+    edit_RunData_line(rundata_filepath, 51, 'Reservoir-outlet', ' ')  # You need to add this, but it is empty.
+    edit_RunData_line(rundata_filepath, 52, 'Water Table points', os.path.basename(groundwater_points_filepath))
+    #
+    # edit_RunData_line(rundata_filepath=rundata_filepath, element_number=51,
+    #                   entry=' ', element_text='Reservoir-outlet')
+    # edit_RunData_line(rundata_filepath=rundata_filepath, element_number=52,
+    #                   entry=os.path.basename(groundwater_points_filepath), element_text='Water Table points')
+
+
 # --- SET UP A BASEFLOW BOUNDARY FOR SHETRAN ---
 
 def SwapDateFormat_list(dates: list):
@@ -580,18 +636,77 @@ def bhb_create_input_bhb(bhb_filepath, times, values):
             bhb.writelines(f"{string}\t0\t0\t{values[entry]}\n")
 
 
-def edit_RunData_line(rundata_filepath, element_number, entry):
-    # Read file in read mode 'r'
+# def edit_RunData_line(rundata_filepath, element_number, entry, element_text=''):
+#     """
+#     This will edit the lune underneath an existing frame number.
+#     Next edit will be to make it add missing element numbers and content.
+#     element_text is the text after an element number that is used for your description (between *s below):
+#         21: *potential evaporation data*
+#     """
+#     edited = False
+#     # Read file in read mode 'r'
+#     with open(rundata_filepath, 'r') as file:
+#         lines = file.readlines()
+#     # Run through the contents and overwrite the relevant line with the new content, else write the existing line:
+#     with open(rundata_filepath, 'w') as file:
+#         for line in lines:
+#             if line.startswith(str(element_number) + ":"):
+#                 file.writelines(line)
+#                 file.writelines(entry)  # This must not have an empty line beneath it.
+#                 edited=True
+#             else:
+#                 file.writelines(line)
+#
+#         # If the edit has not been made then the frame number was not already in the rundata file. Therefore append it.
+#         # TODO - it would be nice if these additional lines were in order... but that isn't important.
+#         if not edited:
+#             file.writelines(f'{element_number}: {element_text}\n')
+#             file.writelines(entry)
+
+def edit_RunData_line(rundata_filepath, element_number, description, filename):
+    # Read the file contents
     with open(rundata_filepath, 'r') as file:
         lines = file.readlines()
-    # Run through the contents and overwrite the relevant line with the new content, else write the existing line:
+
+    # Handle and store the header/title line
+    header = lines[0].rstrip('\n')
+    lines = lines[1:]
+
+    # Create a list of tuples for easier manipulation (element_number, description, filename)
+    entries = []
+    i = 0
+    while i < len(lines):
+        if ":" in lines[i]:
+            try:
+                num = int(lines[i].split(":")[0])
+                desc = lines[i].strip()
+                fname = lines[i+1].strip()
+                entries.append((num, desc, fname))
+                i += 2
+            except (ValueError, IndexError):
+                i += 1  # Skip malformed block
+        else:
+            i += 1
+
+    # Replace or insert the new element
+    found = False
+    for idx, (num, _, _) in enumerate(entries):
+        if num == element_number:
+            entries[idx] = (element_number, f"{element_number}: {description}", filename)
+            found = True
+            break
+
+    if not found:
+        entries.append((element_number, f"{element_number}: {description}", filename))
+        entries.sort(key=lambda x: x[0])  # Keep entries ordered by element number
+
+    # Write back to file
     with open(rundata_filepath, 'w') as file:
-        for line in lines:
-            if line.startswith(str(element_number) + ":"):
-                file.writelines(line)
-                file.writelines(entry)  # This must not have an empty line beneath it.
-            else:
-                file.writelines(line)
+        file.write(header + '\n')  # Write the preserved header
+        for _, desc, fname in entries:
+            file.write(desc + '\n')
+            file.write(fname + '\n')
+
 
 
 def bhb_add_SHETRAN_baseflow_boundary(vsdfilepath, frdfilepath, bhbfilepath, bhb_times, bhb_values, rundatafilepath):
@@ -600,8 +715,8 @@ def bhb_add_SHETRAN_baseflow_boundary(vsdfilepath, frdfilepath, bhbfilepath, bhb
     grid7s = bhb_update_catchment_grid(existing_grid=grid1s, old_value=1, new_value=7)
     bhb_append_vs_frames(vsd_filepath=vsdfilepath, grid_1s=grid1s, grid_7s=grid7s)
     bhb_create_input_bhb(bhb_filepath=bhbfilepath, times=bhb_times, values=bhb_values)
-    edit_RunData_line(rundata_filepath=rundatafilepath, element_number=35, entry=os.path.split(bhbfilepath)[-1])
-
+    edit_RunData_line(rundata_filepath=rundatafilepath, element_number=35,
+                      description='column base flow boundary condition (BFB)', filename=os.path.split(bhbfilepath)[-1])
 
 def mmPERday_to_cumecs(value):
     return value / 100 / 24 / 60 / 60
