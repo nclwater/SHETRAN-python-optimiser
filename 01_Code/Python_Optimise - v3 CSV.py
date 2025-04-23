@@ -73,7 +73,7 @@ TROUBLESHOOTING_print_timestep = False
 Blade_Cores = 25
 
 # Set the number of trials (i.e. simulations to run):
-number_of_trials = 25
+number_of_trials = 5
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
 Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_SWGW - 43018/'
@@ -89,29 +89,17 @@ optimisation_parameter_path = f'{Uncalibrated_Simulation_Folder}{simulation_name
 
 # ---  SET DATES --- Move this to the Optimise CSV file
 
-Date_Flow_Cal_Start = "1992-01-01"  # "1991-10-26"
-Date_Flow_Cal_End   = "1993-12-31"  # "1991-12-31"
+# Date_Flow_Cal_Start = "1992-01-01"  # "1991-10-26"
+# Date_Flow_Cal_End   = "1993-12-31"  # "1991-12-31"
+#
+# Date_Flow_Val_Start = "1994-01-01"  # "1991-12-31"`
+# Date_Flow_Val_End   = "1995-12-31"  # "1992-04-01"
 
-Date_Flow_Val_Start = "1994-01-01"  # "1991-12-31"`
-Date_Flow_Val_End   = "1995-12-31"  # "1992-04-01"
-
-Date_Level_Cal_Start = "1992-01-01"
-Date_Level_Cal_End   = "1995-12-31"
+# Date_Level_Cal_Start = "1992-01-01"
+# Date_Level_Cal_End   = "1995-12-31"
 
 # If you would like to crop the simulation, set the simulation start date as different to the existing one (include spinup):
 Optimisation_simulation_start_date = '1990-01-01'  # 'yyyy-mm-dd'
-
-# Get the earliest and latest dates - these will be used to crop the simulation around the optimisation period:
-min_date = min([Date_Flow_Cal_Start, Date_Flow_Cal_End,
-                Date_Flow_Val_Start, Date_Flow_Val_End,
-                Date_Level_Cal_Start, Date_Level_Cal_End])
-max_date = max([Date_Flow_Cal_Start, Date_Flow_Cal_End,
-                Date_Flow_Val_Start, Date_Flow_Val_End,
-                Date_Level_Cal_Start, Date_Level_Cal_End])
-
-if min_date < Optimisation_simulation_start_date:
-    print('--- WARNING --- CALIBRATION PERIOD EARLIER THAN MODEL START DATE (Optimisation_simulation_start_date) ---')
-
 
 
 # Get the location of the SHETRAN executables. This depends on whether you're running on your laptop or Blade 1:
@@ -136,20 +124,30 @@ flow_file_name = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'File Na
 flow_file_path = flow_file_path if len(flow_file_path) > 2 else Uncalibrated_Simulation_Folder
 target_flow = load_recorded_flow(os.path.join(flow_file_path, flow_file_name))
 
+# Load in the calibration/validation dates to use in the calibration:
+Date_Flow_Cal_Start = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'Calibration_Start_Date'].values[0]
+Date_Flow_Cal_End = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'Calibration_End_Date'].values[0]
+Date_Flow_Val_Start = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'Validation_Start_Date'].values[0]
+Date_Flow_Val_End = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'Validation_End_Date'].values[0]
+
 # --- LOAD IN THE RECORDED GROUNDWATER LEVEL DATA ---
 level_file_name = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'File Name'].values[0]
 # TODO: add another check below that also assesses whether Level is used in the optimisation, so that file names can be
 #  included without actually being used.
-#  assess_gw = data_params.loc[data_params.iloc[:, 0] == 'Level_RMSE', 'Percentage Weighting'].values[0]
-#  assess_gw = data_params.loc[data_params.iloc[:, 0] == 'Level_Pearsons_Coefficient', 'Percentage Weighting'].values[0]
-#  assess_gw = data_params.loc[data_params.iloc[:, 0] == 'Level_KGE', 'Percentage Weighting'].values[0]
 
+# If the groundwater level calibration is being used then load in the rest of the relevant parameters:
 if len(level_file_name) > 0:
+    # load in the groundwater timeseries:
     level_file_path = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Path'].values[0]
     level_file_path = level_file_path if len(level_file_path) > 2 else Uncalibrated_Simulation_Folder
     target_level = load_recorded_level(os.path.join(level_file_path, level_file_name))
 
+    # load in the element number to calibrate against:
     GW_element = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]
+
+    # Load in the calibration/validation dates:
+    Date_Level_Cal_Start = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration_Start_Date'].values[0]
+    Date_Level_Cal_End = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration_End_Date'].values[0]
 
 # --- LOAD IN THE BASEFLOW DATA TABLE ---
 baseflow_table = find_table_from_list(tables, table_names, 'Base')
@@ -162,6 +160,20 @@ for i in range(len(objective_params.iloc[:, 0])):
     if 't' in objective_params.iloc[i, 1].lower():
         obj_function_names.append(objective_params.iloc[i, 0])
         obj_function_direction.append(objective_params.iloc[i, 2])
+
+
+# --- CHECK DATES MAKE SENSE --- These will be used to crop the simulation (and specify calibration/validation periods)
+# Get the earliest and latest dates - these will be used to crop the simulation around the optimisation period:
+min_date = min([Date_Flow_Cal_Start, Date_Flow_Cal_End,
+                Date_Flow_Val_Start, Date_Flow_Val_End,
+                Date_Level_Cal_Start, Date_Level_Cal_End])
+max_date = max([Date_Flow_Cal_Start, Date_Flow_Cal_End,
+                Date_Flow_Val_Start, Date_Flow_Val_End,
+                Date_Level_Cal_Start, Date_Level_Cal_End])
+
+if min_date < Optimisation_simulation_start_date:
+    print('--- WARNING --- CALIBRATION PERIOD EARLIER THAN MODEL START DATE (Optimisation_simulation_start_date) ---')
+
 
 def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                                     Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name, simulation_name,

@@ -708,7 +708,6 @@ def edit_RunData_line(rundata_filepath, element_number, description, filename):
             file.write(fname + '\n')
 
 
-
 def bhb_add_SHETRAN_baseflow_boundary(vsdfilepath, frdfilepath, bhbfilepath, bhb_times, bhb_values, rundatafilepath):
     bhb_add_VS11_flowboundary(vsd_filepath=vsdfilepath)
     grid1s = bhb_scrape_catchment_grid(frd_filepath=frdfilepath)
@@ -717,6 +716,7 @@ def bhb_add_SHETRAN_baseflow_boundary(vsdfilepath, frdfilepath, bhbfilepath, bhb
     bhb_create_input_bhb(bhb_filepath=bhbfilepath, times=bhb_times, values=bhb_values)
     edit_RunData_line(rundata_filepath=rundatafilepath, element_number=35,
                       description='column base flow boundary condition (BFB)', filename=os.path.split(bhbfilepath)[-1])
+
 
 def mmPERday_to_cumecs(value):
     return value / 100 / 24 / 60 / 60
@@ -854,7 +854,7 @@ def build_parameter_optimisation_file(library_file_path):
     with open(output_path, "w") as file:
         file.write('Optimisation Parameter File\n')
         file.write(
-            '>CALIBRATION DATA,Path,File Name,Calibration Element Number,Calibration Start Row,Calibration End Row,Validation Start Row,Validation End Row\n')
+            '>CALIBRATION DATA,Path,File Name,Calibration Element Number,Calibration_Start_Date,Calibration_End_Date,Validation_Start_Date,Validation_End_Date\n')
         file.write('Flow Data,./,,,,,,0\n')
         file.write('Level Data,./,,,,,,\n')
 
