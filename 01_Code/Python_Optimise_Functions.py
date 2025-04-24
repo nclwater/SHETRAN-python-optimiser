@@ -133,24 +133,52 @@ def extract_xml_parameter(xml_line):
     return xml_line.split('>')[1].split('<')[0]
 
 
+# def SwapDateFormat(DateString, year_first=True, sep_character='/'):
+#     """
+#     DateString: Date with format "1985-01-01" will be returned as "01/01/1985" ad vise versa
+#     This could be combined with SwapDateFormat_list if you wanted.
+#     """
+#
+#     # --- New method:
+#     # Swap non-numerics to '-'
+#     DateString = re.sub("[^0-9.]", '-', DateString)
+#     # Split on '-' so that we can see whether year or day is first:
+#     parts = DateString.split('-')
+#     # Rejoin, potentially reversed, seperated by the desired character:
+#     if (year_first & (len(parts[0]) < len(parts[2]))) or (not year_first & (len(parts[0]) > len(parts[2]))):
+#         DateString_flipped = sep_character.join(list(reversed(DateString.split('-'))))
+#     else:
+#         DateString_flipped = sep_character.join(list(DateString.split('-')))
+#
+#     return DateString_flipped
+
+
 def SwapDateFormat(DateString, year_first=True, sep_character='/'):
-    """
-    DateString: Date with format "1985-01-01" will be returned as "01/01/1985" ad vise versa
-    This could be combined with SwapDateFormat_list if you wanted.
-    """
+    #     """
+    #     DateString: Date with format "1985-01-01" will be returned as "01/01/1985" ad vise versa
+    #     This could be combined with SwapDateFormat_list if you wanted.
+    #     """
+    # Normalize input separator
+    normalized_date = DateString.replace('/', '-')
 
-    # --- New method:
-    # Swap non-numerics to '-'
-    DateString = re.sub("[^0-9.]", '-', DateString)
-    # Split on '-' so that we can see whether year or day is first:
-    parts = DateString.split('-')
-    # Rejoin, potentially reversed, seperated by the desired character:
-    if (year_first & (len(parts[0]) < len(parts[2]))) or (not year_first & (len(parts[0]) > len(parts[2]))):
-        DateString_flipped = sep_character.join(list(reversed(DateString.split('-'))))
+    # Try to infer format from content
+    for fmt in ('%d-%m-%Y', '%Y-%m-%d'):
+        try:
+            date_obj = datetime.strptime(normalized_date, fmt)
+            break
+        except ValueError:
+            continue
     else:
-        DateString_flipped = sep_character.join(list(DateString.split('-')))
+        raise ValueError("Date format not recognized. Expected dd-mm-yyyy or yyyy-mm-dd with '-' or '/' separators.")
 
-    return DateString_flipped
+    # Output format
+    if year_first:
+        output_format = f'%Y{sep_character}%m{sep_character}%d'
+    else:
+        output_format = f'%d{sep_character}%m{sep_character}%Y'
+
+    return date_obj.strftime(output_format)
+
 
 
 def to_date(date):
@@ -348,7 +376,7 @@ def edit_xml_variable(filepath, variable, value):
 def set_library_date(library_path, date, start):
     # date: str - "dd/mm/yyyy"
     # start: True or False depending on whether you want to edit the start or the end date
-    date = SwapDateFormat(date, year_first = False, sep_character='/')
+    date = SwapDateFormat(date, year_first=False, sep_character='/')
     values = date.split("/")
     prefix = "Start" if start else "End"
     edit_xml_variable(filepath=library_path, variable=prefix + "Day", value=values[0])
@@ -789,8 +817,23 @@ def mmPERday_to_cumecs(value):
      can be revised. 1 mm/day is 0.00000011574074 cumecs - this is added to the BFB as a scientific number, which
      isn't ideal, so we round it to 8 decimal places.
 
+    Base flow boundary units: The SHETRAN instructions state that this should be given in cumecs and we assume that
+    this is for a whole cell. However, this seems to cause issues. Instead, I think that this should be given as m/s
+    or m3/s for a single meter squared (so essentially still m/s). Evidence for this is that when the flow rate is
+    entered in mm/day and then converted using the function below, the resulting value is matched very closely in the
+    mass balance file (Cum. Aqu. Flow). There are some differences, one to be aware of is that if you are only
+    applying the base flow boundary to some of the cells it will be approximately reduced by this number.
     """
-    return round(value / 100 / 24 / 60 / 60, 8)
+    # return round(value / 100 / 24 / 60 / 60, 8)
+
+    # convert from mm/day to m/day
+    m = value / 1000
+    # apply that across a whole cell (1000m) <-- this seems to cause issues see doc string above.
+    m3 = m#*1000*1000
+    # convert from m^3/day to m^3/s:
+    m3s = m3 / (24 * 60 * 60)
+
+    return round(m3s, 8)
 
 
 # --- RUN SHETRAN ---
@@ -860,9 +903,10 @@ def read_multiple_tables_from_csv(file_path, table_start_indicator='>'):
     headers = None
 
     for line in lines:
-        # Check if the line starts with the table indicator
+        # Check if the line starts with the table indicator:
         if line.startswith(table_start_indicator):
-            # If we have collected data for a previous table, save it
+
+            # If we have collected data for a previous table, save it:
             if table_data:
                 df = pd.DataFrame(table_data, columns=headers)
                 tables.append(df)
@@ -870,8 +914,9 @@ def read_multiple_tables_from_csv(file_path, table_start_indicator='>'):
 
             # Extract headers and remove the indicator
             headers = line.replace(table_start_indicator, '').strip().split(',')
-            # Extract the table name (first column name of the headers)
-            table_names.append(headers[0].lower())
+            # # Extract the table name (first column name of the headers)
+            # table_names.append(headers[0].lower())
+
         else:
             # Collect table rows
             table_data.append(line.strip().split(','))
@@ -887,7 +932,10 @@ def read_multiple_tables_from_csv(file_path, table_start_indicator='>'):
     # Make table text lower case:
     # tables = [t.applymap(lambda x: x.lower() if isinstance(x, str) else x) for t in tables]
 
-    return tables, table_names, lines
+    # # Extract the table names from the tables - this is only used in one fuction, so I am adding it there:
+    # table_names = [h.columns[0].lower().replace('-', '').strip() for h in tables]
+
+    return tables, lines
 
 
 def set_trial_parameters(name, lower, upper, original_value, trial, method_step=None, method_log=False):
@@ -909,7 +957,12 @@ def set_trial_parameters(name, lower, upper, original_value, trial, method_step=
     return str(param)
 
 
-def find_table_from_list(table_list, table_names, table_identifier):
+def find_table_from_list(table_list, table_identifier):
+    """
+    table_names was previously specified, but it can just be determined here instead.
+    """
+    table_names = [h.columns[0].lower().replace('-', '').strip() for h in table_list]
+
     for x in range(len(table_names)):
         if table_identifier.lower() in table_names[x]:
             table = table_list[x]
