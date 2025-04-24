@@ -52,6 +52,7 @@ TODO --- Improvements ---
     - Build a kill switch for simulations that overrun so that even if they break optimised parameters are returned.
     - Consider adding default calibration parameters from Younger or similar.
     - Change the crop_simulation_start application so that it is applied once at the start of the optimisation.
+    - If the Groundwater Level is stationary then its objective functions will not be returned.
 
 """
 
@@ -69,17 +70,17 @@ root = 'C:/BenSmith/'
 
 # Set to True if you want to troubleshoot or test parameter changes without running SHETRAN:
 TROUBLESHOOTING_run_as_test = False
-TROUBLESHOOTING_keep_simulation = False
+TROUBLESHOOTING_keep_simulation = True
 TROUBLESHOOTING_print_timestep = False
 
 # Set the number of processes to use (only applies if running on the blades (it will be 1 local PCs):
 Blade_Cores = 25
 
 # Set the number of trials (i.e. simulations to run):
-number_of_trials = 150
+number_of_trials = 1
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
-Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_SWGW - 43018/'
+Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_SWGW - 43018 - test/'
 
 # Path to build optimised simulation:
 simulation_name = '43018'  # "33029"
@@ -93,7 +94,7 @@ optimisation_parameter_path = f'{Uncalibrated_Simulation_Folder}{simulation_name
 # ---  SET SIMULATION START DATE ---
 
 # If you would like to crop the simulation, set the simulation start date as different to the existing one (include spinup):
-Optimisation_simulation_start_date = '1990-01-01'  # 'yyyy-mm-dd'
+Optimisation_simulation_start_date = '1992-01-01'  # 'yyyy-mm-dd'
 
 # Get the location of the SHETRAN executables. This depends on whether you're running on your laptop or Blade 1:
 blade = True if 'CEG-B0' in os.environ['COMPUTERNAME'] else False
