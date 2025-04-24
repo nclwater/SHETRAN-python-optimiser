@@ -4,7 +4,7 @@
 --- 24/07/2024 --------------------
 
 --- Notes ---
-This is set up to work on Blade 4 and 2. Copy your model folder to the root (on blade C drive).
+This is set up to work on Blades 2, 3, and 4. Copy your model folder to the root (on blade C drive).
 conda activate C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise
 S:
 cd "02 - Python Optimiser\01_Code"
@@ -65,22 +65,23 @@ from functools import partial
 import pandas as pd
 
 # --- SET PATHS ---
-# root = 'O:/02_Simulations/Fortran Comparison/'
+# root = 'S:/02 - Python Optimiser/02_Simulations/PhD Simulations/'
 root = 'C:/BenSmith/'
 
 # Set to True if you want to troubleshoot or test parameter changes without running SHETRAN:
 TROUBLESHOOTING_run_as_test = False
-TROUBLESHOOTING_keep_simulation = True
+TROUBLESHOOTING_keep_simulation = False
 TROUBLESHOOTING_print_timestep = False
 
 # Set the number of processes to use (only applies if running on the blades (it will be 1 local PCs):
 Blade_Cores = 25
 
 # Set the number of trials (i.e. simulations to run):
-number_of_trials = 1
+number_of_trials = 500
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
-Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_SWGW - 43018 - test/'
+# Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_SWGW - 43018 - test/'
+Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_GW - 43018/'
 
 # Path to build optimised simulation:
 simulation_name = '43018'  # "33029"
@@ -94,7 +95,7 @@ optimisation_parameter_path = f'{Uncalibrated_Simulation_Folder}{simulation_name
 # ---  SET SIMULATION START DATE ---
 
 # If you would like to crop the simulation, set the simulation start date as different to the existing one (include spinup):
-Optimisation_simulation_start_date = '1992-01-01'  # 'yyyy-mm-dd'
+Optimisation_simulation_start_date = '1990-01-01'  # 'yyyy-mm-dd'
 
 # Get the location of the SHETRAN executables. This depends on whether you're running on your laptop or Blade 1:
 blade = True if 'CEG-B0' in os.environ['COMPUTERNAME'] else False
@@ -108,10 +109,10 @@ Optimisation_output_folder = Uncalibrated_Simulation_Folder + 'Optimisation_Outp
 Optimisation_Tracker_path = Optimisation_output_folder + "Optimisation_Tracker.txt"  # Uncalibrated_Simulation_Folder
 
 # ---  LOAD IN THE OPTIMISATION CSV ---
-tables, table_names, _ = read_multiple_tables_from_csv(optimisation_parameter_path)
+tables, _ = read_multiple_tables_from_csv(optimisation_parameter_path)
 
 # --- LOAD IN THE RECORDED RIVER FLOW DATA ---
-data_params = find_table_from_list(tables, table_names, 'Data')
+data_params = find_table_from_list(tables, 'Data')
 
 flow_file_path = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'Path'].values[0]
 flow_file_name = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'File Name'].values[0]
@@ -144,12 +145,12 @@ if len(level_file_name) > 0:
     Date_Level_Cal_End = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration_End_Date'].values[0]
 
 # --- LOAD IN THE BASEFLOW DATA TABLE ---
-baseflow_table = find_table_from_list(tables, table_names, 'Base')
+baseflow_table = find_table_from_list(tables, 'Base')
 baseflow_soils = baseflow_table.loc[baseflow_table.iloc[:, 0] == 'Soil Numbers to Optimise', 'Soil_Numbers'].values[0]
 baseflow_soils = baseflow_soils.split(';')
 
 # --- LOAD IN THE OBJECTIVE FUNCTION TABLE ---
-objective_params = find_table_from_list(tables, table_names, 'OBJECTIVE')
+objective_params = find_table_from_list(tables, 'OBJECTIVE')
 obj_function_names, obj_function_direction = [], []
 for i in range(len(objective_params.iloc[:, 0])):
     if 't' in objective_params.iloc[i, 1].lower():
@@ -205,6 +206,10 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     new_library_file = os.path.join(simulation_folder, temporary_LibraryFile_name)
     shutil.copy2(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name), new_library_file)
 
+    # Change the initial conditions to 10 (this is probably around halfway down the soil columns).
+    #   The default is often 0, which can be a bit unstable or take longer for the groundwater to equilibrialise.
+    edit_xml_variable(new_library_file, 'InitialConditions', '10')
+
     # Determine whether you are going to optimise level and/or flow:
     optimise_level = True if len([True for y in [x.lower() for x in obj_function_names] if 'level' in y]) > 0 else False
     optimise_flow = True if len([True for y in [x.lower() for x in obj_function_names] if 'flow' in y]) > 0 else False
@@ -225,7 +230,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             continue
 
         # Extract the parameter details for the current group:
-        parameter_table = find_table_from_list(tables, table_names, parameter_key)
+        parameter_table = find_table_from_list(tables, parameter_key)
         # Get the name of the ID column:
         param_ID_column = details[0]
         # Get the name of the XML string that is used to identify the parameter (i.e. SoilProperty/VegetationDetail):
