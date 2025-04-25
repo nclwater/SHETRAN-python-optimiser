@@ -1025,7 +1025,7 @@ def build_parameter_optimisation_file(library_file_path):
         file.write('Level_KGE,False,maximize\n')
 
 
-def build_optimisation_report(completed_trials, multiobjective=False):
+def build_optimisation_report(completed_trials, performance_columns, multiobjective=False):
     # Get a list of the parameters used in the trials:
     parameters_optimised = []
     for t in completed_trials:
@@ -1033,11 +1033,13 @@ def build_optimisation_report(completed_trials, multiobjective=False):
     parameters_optimised = sorted(list(set(parameters_optimised)))
 
     # Build and fill an empty dataframe to hold the information:
-    report = pd.DataFrame(columns=['Iteration'] + parameters_optimised + ['Performance'])
+    report = pd.DataFrame(columns=['Iteration'] + parameters_optimised + performance_columns)
     for iteration in range(len(completed_trials)):
         report.loc[iteration, 'Iteration'] = completed_trials[iteration].number  # ID
-        report.loc[iteration, 'Performance'] = completed_trials[iteration].values if multiobjective else \
-            completed_trials[iteration].value  # Performance
+        if multiobjective:
+            report.loc[iteration, performance_columns] = completed_trials[iteration].values
+        else:
+            report.loc[iteration, performance_columns] = completed_trials[iteration].value  # Performance
         for k, v in completed_trials[iteration].params.items():  # Parameter values
             report.loc[iteration, k] = round(v, 4)
 

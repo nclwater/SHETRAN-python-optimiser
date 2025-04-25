@@ -65,11 +65,11 @@ from functools import partial
 import pandas as pd
 
 # --- SET PATHS ---
-# root = 'S:/02 - Python Optimiser/02_Simulations/PhD Simulations/'
-root = 'C:/BenSmith/'
+root = 'S:/02 - Python Optimiser/02_Simulations/PhD Simulations/'
+# root = 'C:/BenSmith/'
 
 # Set to True if you want to troubleshoot or test parameter changes without running SHETRAN:
-TROUBLESHOOTING_run_as_test = False
+TROUBLESHOOTING_run_as_test = True
 TROUBLESHOOTING_keep_simulation = False
 TROUBLESHOOTING_print_timestep = False
 
@@ -77,7 +77,7 @@ TROUBLESHOOTING_print_timestep = False
 Blade_Cores = 25
 
 # Set the number of trials (i.e. simulations to run):
-number_of_trials = 500
+number_of_trials = 1
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
 # Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_SWGW - 43018 - test/'
@@ -441,6 +441,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                 os.remove(new_library_file)
 
     # Return the required objective functions:
+    # THIS LIST SHOULD MATCH THE ORDER IN THE CSV OPTIMISATION PARAMETERS AS THIS IS USED IN build_optimisation_report.
     obj_function_outputs = []
     for obj in obj_function_results:
         if 'flow_nse' in obj.lower():
@@ -475,7 +476,8 @@ number_of_jobs = Blade_Cores if blade else 1
 # --- DEFAULT OPTIMISER :
 
 # Create Study:
-study = optuna.create_study(directions=obj_function_direction)  # list these for multioptimisation ['maximize', 'minimize'])
+study = optuna.create_study(study_name=f'SHETRAN Multi-Objective Optimisation: {simulation_name}',
+                            directions=obj_function_direction)  # list these for multioptimisation ['maximize', 'minimize'])
 
 # 1. Get the groundwater in the right region by optimising subsurface (baseflow boundary / saturated conductivity):
 study_parameters = partial(objective_SHETRAN_MultiObjecive,
@@ -496,7 +498,9 @@ study.optimize(study_parameters, n_trials=number_of_trials, n_jobs=number_of_job
 # print_best_parameters(study.best_trials)
 
 # Write a optimisation report:
-build_optimisation_report(study.trials, multiobjective=True).to_csv(Optimisation_output_folder + 'Optimisation Report.csv', index=False)
+build_optimisation_report(study.trials, obj_function_names, multiobjective=True).to_csv(Optimisation_output_folder + 'Optimisation Report.csv', index=False)
+
+# Edit the format of the
 
 # # Run the original simulation:
 # simple_run_simulation(software, os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name))
