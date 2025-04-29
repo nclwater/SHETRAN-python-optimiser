@@ -12,6 +12,11 @@ import subprocess
 from subprocess import Popen, PIPE, STDOUT
 import re
 
+# Import general SHETRAN functions:
+import sys
+sys.path.append("I:/SHETRAN_GB_2021/01_Scripts/Other/OFFLINE Generic Catchment Setup Script/")
+import SHETRAN_Post_Simulation_Functions as sf
+
 
 # import optuna  # https://optuna.readthedocs.io/en/stable/installation.html
 
@@ -19,93 +24,103 @@ import re
 # --- Define Functions ---
 
 # --- LOAD FILES ---
-def load_recorded_flow(flow_path):
-    flow = pd.read_csv(flow_path, parse_dates=[0], skiprows=1, sep='\t|,', dayfirst=True,
-                       engine='python')  # header=None,
-    # engine=python allows multiple delimiters can be used
-    # Set the column names:
-    flow.columns = ['Date', 'Flow']
-    # Set the 'Date' column as the index
-    flow.set_index('Date', inplace=True)
-    flow['Flow'][flow['Flow'] < 0] = np.nan
-    return flow
+# def load_recorded_flow(flow_path):
+#     flow = pd.read_csv(flow_path, parse_dates=[0], skiprows=1, sep='\t|,', dayfirst=True, header=None,
+#                        engine='python')  # header=None,
+#     # engine=python allows multiple delimiters can be used
+#     # Set the column names:
+#     flow.columns = ['Date', 'Flow']
+#     flow.set_index('Date', inplace=True)
+#     flow['Flow'][flow['Flow'] < 0] = np.nan
+#     return flow
 
 
-def load_recorded_level(level_path):
-    levels = pd.read_csv(level_path, parse_dates=[0], dayfirst=True, skiprows=1, header=None)
-    levels.columns = ['Date', 'Level']
-    levels.set_index('Date', inplace=True)
-    return levels
+# def load_recorded_level(level_path):
+#     levels = pd.read_csv(level_path, parse_dates=[0], dayfirst=True, skiprows=1, header=None)
+#     levels.columns = ['Date', 'Level']
+#     levels.set_index('Date', inplace=True)
+#     return levels
 
 
-def load_shetran_regular_discharge(flow_path, st=None):
-    flow = pd.read_csv(flow_path, skiprows=1, header=None)
-    if st is None:
-        # TODO - check why you have made this strange 12/1 date (UKCP18?).
-        st = "12/1/1980" if len(flow) >= 30000 else "1/1/1980"
-    flow.index = pd.date_range(start=st, periods=len(flow), freq='D')
-    flow.index.name = "Date"
-    flow.columns = ["Flow"]
-    return flow
+# def load_shetran_regular_discharge(flow_path, st=None):
+#     flow = pd.read_csv(flow_path, skiprows=1, header=None)
+#     if st is None:
+#         # TODO - check why you have made this strange 12/1 date (UKCP18?).
+#         st = "12/1/1980" if len(flow) >= 30000 else "1/1/1980"
+#     flow.index = pd.date_range(start=st, periods=len(flow), freq='D')
+#     flow.index.name = "Date"
+#     flow.columns = ["Flow"]
+#     return flow
 
 
-def load_shetran_h5(h5_path, element_number, h5_variable=None, start_date='01/01/1980'):
-    # This will only read outputs that are in list form (not grid).
-    # It also uses SwapDateFormat so that most (all?) types of date string should work.
+# def load_shetran_regular_groundaterlevel(level_path, st=None):
+#     level = pd.read_csv(level_path, skiprows=1, header=None)
+#     if st is None:
+#         # TODO - check why you have made this strange 12/1 date (UKCP18?).
+#         st = "12/1/1980" if len(level) >= 30000 else "1/1/1980"
+#     level.index = pd.date_range(start=st, periods=len(level), freq='D')
+#     level.index.name = "Date"
+#     level.columns = ["Depth"]
+#     return level
 
-    # Open the H5 file:
-    with h5py.File(h5_path, 'r', driver='core') as hf:
-        # # Print the contents of the H5 file:
-        # for key in hf.keys():
-        #     print(key)
-        #     print(hf[key].keys())
 
-        # Automatically find the overland flow variable (this will not work if there are multiple '...ovr_flow' variables):
-        variables = hf["VARIABLES"].keys()
-        if h5_variable not in variables:
-            h5_variable = [v for v in variables if v.endswith(h5_variable[-8:])][0]
-
-        # if h5_variable is None:
-        #     variables = hf["VARIABLES"].keys()
-        #     h5_variable = [v for v in variables if v.endswith('ovr_flow')][0]
-        #     # print(hf["VARIABLES"]['  4 ovr_flow'].keys())
-        #     print(f'Possible variables are "{variables}".\n Selected "{h5_variable}" variable automatically. Check there are none similar.')
-
-        # Extract the overland flow variable:
-        h5_time = hf["VARIABLES"][h5_variable]['time'][:]
-        h5_values = hf["VARIABLES"][h5_variable]['value'][:]
-
-        # Convert time from hours into actual timestep units (so timestep of 24 will convert 24.0154hrs into 1 day
-        # h5_timestep = np.round(h5_time/timestep_hrs,0)
-
-        # Select only the element of interest:
-        if "ph_depth" in h5_variable:
-            # This grid does not contain the rivers, so the element number is too big. We need to work out the
-            # element number relative to the end of the list (rather than the start).
-            max_element_number = np.max(hf["CATCHMENT_SPREADSHEETS"]["SV4_numbering"][:])
-            inverse_element_number = max_element_number - element_number
-            python_element = h5_values.shape[0] - inverse_element_number
-            h5_timeseries = h5_values[python_element - 1, :]  # element_number is one higher than the python index
-
-        else:
-            h5_timeseries = h5_values[element_number - 1, :, :]  # element_number is one higher than the python index
-
-            # Find the main flow direction (i.e. the largest row of largest flows):
-            direction = np.argmax(abs(h5_timeseries.sum(
-                axis=1)))  # (The axis=1 sums each row to a single number, producing a 1D array of sums, and then, argmax finds the index of the largest sum)
-
-            # Subset to only the main flow direction: (SHETRAN flows have 4 rows (S,W,N,E - maybe in different order)
-            h5_timeseries = abs(h5_timeseries[direction, :])
-
-        # Convert the hours into a date:
-        start_date = datetime.strptime(SwapDateFormat(start_date, True, '/'), '%Y/%m/%d').date()
-        h5_dates = [start_date + timedelta(hours=int(t)) for t in h5_time]
-
-        # Convert into dataframe:
-        df = pd.DataFrame({'date': h5_dates, 'value': h5_timeseries})
-        df.set_index('date', inplace=True)
-
-        return df
+# def load_shetran_h5(h5_path, element_number, h5_variable=None, start_date='01/01/1980'):
+#     # This will only read outputs that are in list form (not grid).
+#     # It also uses SwapDateFormat so that most (all?) types of date string should work.
+#
+#     # Open the H5 file:
+#     with h5py.File(h5_path, 'r', driver='core') as hf:
+#         # # Print the contents of the H5 file:
+#         # for key in hf.keys():
+#         #     print(key)
+#         #     print(hf[key].keys())
+#
+#         # Automatically find the overland flow variable (this will not work if there are multiple '...ovr_flow' variables):
+#         variables = hf["VARIABLES"].keys()
+#         if h5_variable not in variables:
+#             h5_variable = [v for v in variables if v.endswith(h5_variable[-8:])][0]
+#
+#         # if h5_variable is None:
+#         #     variables = hf["VARIABLES"].keys()
+#         #     h5_variable = [v for v in variables if v.endswith('ovr_flow')][0]
+#         #     # print(hf["VARIABLES"]['  4 ovr_flow'].keys())
+#         #     print(f'Possible variables are "{variables}".\n Selected "{h5_variable}" variable automatically. Check there are none similar.')
+#
+#         # Extract the overland flow variable:
+#         h5_time = hf["VARIABLES"][h5_variable]['time'][:]
+#         h5_values = hf["VARIABLES"][h5_variable]['value'][:]
+#
+#         # Convert time from hours into actual timestep units (so timestep of 24 will convert 24.0154hrs into 1 day
+#         # h5_timestep = np.round(h5_time/timestep_hrs,0)
+#
+#         # Select only the element of interest:
+#         if "ph_depth" in h5_variable:
+#             # This grid does not contain the rivers, so the element number is too big. We need to work out the
+#             # element number relative to the end of the list (rather than the start).
+#             max_element_number = np.max(hf["CATCHMENT_SPREADSHEETS"]["SV4_numbering"][:])
+#             inverse_element_number = max_element_number - element_number
+#             python_element = h5_values.shape[0] - inverse_element_number
+#             h5_timeseries = h5_values[python_element - 1, :]  # element_number is one higher than the python index
+#
+#         else:
+#             h5_timeseries = h5_values[element_number - 1, :, :]  # element_number is one higher than the python index
+#
+#             # Find the main flow direction (i.e. the largest row of largest flows):
+#             direction = np.argmax(abs(h5_timeseries.sum(
+#                 axis=1)))  # (The axis=1 sums each row to a single number, producing a 1D array of sums, and then, argmax finds the index of the largest sum)
+#
+#             # Subset to only the main flow direction: (SHETRAN flows have 4 rows (S,W,N,E - maybe in different order)
+#             h5_timeseries = abs(h5_timeseries[direction, :])
+#
+#         # Convert the hours into a date:
+#         start_date = datetime.strptime(SwapDateFormat(start_date, True, '/'), '%Y/%m/%d').date()
+#         h5_dates = [start_date + timedelta(hours=int(t)) for t in h5_time]
+#
+#         # Convert into dataframe:
+#         df = pd.DataFrame({'date': h5_dates, 'value': h5_timeseries})
+#         df.set_index('date', inplace=True)
+#
+#         return df
 
 
 # --- GENERAL SHETRAN FUNCTIONS ---
@@ -180,30 +195,10 @@ def SwapDateFormat(DateString, year_first=True, sep_character='/'):
     return date_obj.strftime(output_format)
 
 
-
 def to_date(date):
     formatted_date = SwapDateFormat(DateString=date, year_first=True, sep_character='/')
     date_date = datetime.strptime(formatted_date, "%Y/%m/%d")
     return date_date
-
-
-def get_library_date(filepath, start=True):
-    """
-    start: True or False depending on whether you want to edit the start or the end date
-    """
-    prefix = "Start" if start else "End"
-    # Read file in read mode 'r'
-    with open(filepath, 'r') as file:
-        lines = file.readlines()
-        for line in lines:
-            if line.startswith(f"<{prefix}Day>"):
-                sd = line.split('>')[1].split('<')[0]
-            if line.startswith(f"<{prefix}Month>"):
-                sm = line.split('>')[1].split('<')[0]
-            if line.startswith(f"<{prefix}Year>"):
-                sy = line.split('>')[1].split('<')[0]
-        return f'{sd}/{sm}/{sy}'
-
 
 def get_rundata_name_from_LibraryFile(library_path):
     """
@@ -215,7 +210,7 @@ def get_rundata_name_from_LibraryFile(library_path):
     return run_name
 
 
-def crop_simulation_start(library_path, start_date, buffer_days=0):
+def delay_simulation_start(library_path, start_date, buffer_days=0):
     """
     TODO - make sure that this works and see whether just reading (skipping rows) and and writing as pandas dataframe is more efficient.
     WARNING - do not use this on files that you do not mind changing!
@@ -239,7 +234,7 @@ def crop_simulation_start(library_path, start_date, buffer_days=0):
     met_inputs = list(set([extract_xml_parameter(met_input) for met_input in met_inputs]))  # (Remove duplicates)
 
     # Get the original simulation start date from the library file:
-    d1 = to_date(get_library_date(library_path))
+    d1 = to_date(sf.get_library_date(library_path))
     d2 = to_date(start_date)
     # Get the difference between the two dates:
     # If the desired start if after the pre-set start then run through the met data, read it, crop it, and write it:
@@ -283,53 +278,6 @@ def min_max_normalise_levels(series):
 def min_max_normalise_levels_on_other(series, series_to_normalise_against):
     return (series - series_to_normalise_against.min().values) / (
             series_to_normalise_against.max().values - series_to_normalise_against.min().values)
-
-
-def obj_functions(recorded_discharge, simulated_discharge, return_flows=False, period: list = None):
-    #     """
-    #     Notes:
-    #     - Assumes daily flow data, can be altered within function.
-    #     - Assumes that recorded flows have dates and are regularly spaced, with no gaps.
-    #     - NAs will be skipped from the analysis. NA count will be returned.
-    #     - For some reason it makes a difference whether you join simulated to observed or observed to simulated.
-    #
-    #     period:   The period to use (i.e. calibration/validation) as a list of dates:
-    #               ["YYY-MM-DD", "YYY-MM-DD"].
-    #               Leave blank if you want to use the whole thing.
-    #               Leave as single item in list if you want to use until the end of the data.
-    #     RETURNS:  The NSE value as an array.
-    #     """
-
-    # --- Resize them to match
-    flows = recorded_discharge.merge(simulated_discharge, left_index=True, right_index=True)
-    # ^^ Merge removes the dates that don't coincide. Beware missing record data!
-
-    # Select the period for analysis (if given):
-    if period is not None:
-        if len(period) == 1:
-            flows = flows[flows.index >= period[0]]
-        if len(period) == 2:
-            flows = flows[(flows.index >= period[0]) & (flows.index <= period[1])]
-
-    # Calculate the objective function:
-    # rec, sim = flows.columns
-    flows.columns = ['rec', 'sim']
-    performance_df = {
-        "NSE": np.round(he.evaluator(obj_fn=he.nse, simulations=flows['sim'], evaluation=flows['rec']), 2),
-        "RMSE": np.round(he.evaluator(obj_fn=he.rmse, simulations=flows['sim'], evaluation=flows['rec']), 2),
-        "KGE": np.round(he.evaluator(obj_fn=he.kge, simulations=flows['sim'], evaluation=flows['rec'])[0], 2),
-        "KGE_r": np.round(he.evaluator(obj_fn=he.kge, simulations=flows['sim'], evaluation=flows['rec'])[1], 2),
-        "KGE_a": np.round(he.evaluator(obj_fn=he.kge, simulations=flows['sim'], evaluation=flows['rec'])[2], 2),
-        "KGE_B": np.round(he.evaluator(obj_fn=he.kge, simulations=flows['sim'], evaluation=flows['rec'])[3], 2),
-        "PBias": np.round(he.evaluator(obj_fn=he.pbias, simulations=flows['sim'], evaluation=flows['rec']), 2),
-        # 'Pearsonsr': pearsonr(flows['rec'], flows['sim'])  # PSC uses different function so columns may be ok reversed.
-        # "Flows": flows
-    }
-
-    if return_flows:
-        performance_df["Flows"] = round(flows, 2)
-
-    return performance_df
 
 
 # --- EDIT INPUT AND LIBRARY FILES ---
@@ -574,12 +522,12 @@ def add_groundwater_output_to_rundata(element_numbers, groundwater_points_filepa
             file.write(f"{element_numbers}\n")
 
     # 2. Create the link in the rundata.txt
-    edit_RunData_line(rundata_filepath, 51, 'Reservoir-outlet', ' ')  # You need to add this, but it is empty.
-    edit_RunData_line(rundata_filepath, 52, 'Water Table points', os.path.basename(groundwater_points_filepath))
+    sf.edit_RunData_line(rundata_filepath, 51, 'Reservoir-outlet', ' ')  # You need to add this, but it is empty.
+    sf.edit_RunData_line(rundata_filepath, 52, 'Water Table points', os.path.basename(groundwater_points_filepath))
     #
-    # edit_RunData_line(rundata_filepath=rundata_filepath, element_number=51,
+    # sf.edit_RunData_line(rundata_filepath=rundata_filepath, element_number=51,
     #                   entry=' ', element_text='Reservoir-outlet')
-    # edit_RunData_line(rundata_filepath=rundata_filepath, element_number=52,
+    # sf.edit_RunData_line(rundata_filepath=rundata_filepath, element_number=52,
     #                   entry=os.path.basename(groundwater_points_filepath), element_text='Water Table points')
 
 
@@ -754,50 +702,50 @@ def bfb_create_input_bfb(bfb_filepath, times, values):
             string = times[entry].replace('/', '\t')
             bfb.writelines(f"{string}\t0\t0\t{values[entry]}\n")
 
-
-def edit_RunData_line(rundata_filepath, element_number, description, filename):
-    # Read the file contents
-    with open(rundata_filepath, 'r') as file:
-        lines = file.readlines()
-
-    # Handle and store the header/title line
-    header = lines[0].rstrip('\n')
-    lines = lines[1:]
-
-    # Create a list of tuples for easier manipulation (element_number, description, filename)
-    entries = []
-    i = 0
-    while i < len(lines):
-        if ":" in lines[i]:
-            try:
-                num = int(lines[i].split(":")[0])
-                desc = lines[i].strip()
-                fname = lines[i+1].strip()
-                entries.append((num, desc, fname))
-                i += 2
-            except (ValueError, IndexError):
-                i += 1  # Skip malformed block
-        else:
-            i += 1
-
-    # Replace or insert the new element
-    found = False
-    for idx, (num, _, _) in enumerate(entries):
-        if num == element_number:
-            entries[idx] = (element_number, f"{element_number}: {description}", filename)
-            found = True
-            break
-
-    if not found:
-        entries.append((element_number, f"{element_number}: {description}", filename))
-        entries.sort(key=lambda x: x[0])  # Keep entries ordered by element number
-
-    # Write back to file
-    with open(rundata_filepath, 'w') as file:
-        file.write(header + '\n')  # Write the preserved header
-        for _, desc, fname in entries:
-            file.write(desc + '\n')
-            file.write(fname + '\n')
+#
+# def edit_RunData_line(rundata_filepath, element_number, description, filename):
+#     # Read the file contents
+#     with open(rundata_filepath, 'r') as file:
+#         lines = file.readlines()
+#
+#     # Handle and store the header/title line
+#     header = lines[0].rstrip('\n')
+#     lines = lines[1:]
+#
+#     # Create a list of tuples for easier manipulation (element_number, description, filename)
+#     entries = []
+#     i = 0
+#     while i < len(lines):
+#         if ":" in lines[i]:
+#             try:
+#                 num = int(lines[i].split(":")[0])
+#                 desc = lines[i].strip()
+#                 fname = lines[i+1].strip()
+#                 entries.append((num, desc, fname))
+#                 i += 2
+#             except (ValueError, IndexError):
+#                 i += 1  # Skip malformed block
+#         else:
+#             i += 1
+#
+#     # Replace or insert the new element
+#     found = False
+#     for idx, (num, _, _) in enumerate(entries):
+#         if num == element_number:
+#             entries[idx] = (element_number, f"{element_number}: {description}", filename)
+#             found = True
+#             break
+#
+#     if not found:
+#         entries.append((element_number, f"{element_number}: {description}", filename))
+#         entries.sort(key=lambda x: x[0])  # Keep entries ordered by element number
+#
+#     # Write back to file
+#     with open(rundata_filepath, 'w') as file:
+#         file.write(header + '\n')  # Write the preserved header
+#         for _, desc, fname in entries:
+#             file.write(desc + '\n')
+#             file.write(fname + '\n')
 
 
 def bfb_add_SHETRAN_baseflow_boundary(vsdfilepath, bfbfilepath, bfb_times, bfb_values, rundatafilepath, baseflow_soils):
@@ -806,9 +754,9 @@ def bfb_add_SHETRAN_baseflow_boundary(vsdfilepath, bfbfilepath, bfb_times, bfb_v
     grid6s = bfb_create_baseflow_grid(baseflow_soils, vsdfilepath, '6')
     bfb_append_vs_frames(vsd_filepath=vsdfilepath, grid_1s=grid1s, grid_6s=grid6s)
     bfb_create_input_bfb(bfb_filepath=bfbfilepath, times=bfb_times, values=bfb_values)
-    edit_RunData_line(rundata_filepath=rundatafilepath, element_number=35,
-                      description='column base flow boundary condition (BFB)',
-                      filename=os.path.split(bfbfilepath)[-1])
+    sf.edit_RunData_line(rundata_filepath=rundatafilepath, element_number=35,
+                         description='column base flow boundary condition (BFB)',
+                         filename=os.path.split(bfbfilepath)[-1])
 
 
 def mmPERday_to_cumecs(value):
@@ -837,43 +785,43 @@ def mmPERday_to_cumecs(value):
 
 
 # --- RUN SHETRAN ---
-def run_SHETRAN_skip_pause(exe_filepath, rundata_filepath, print_timestep=True, force_continue=False):
-    """
-    Add params...
-    """
-    if not force_continue:
-        subprocess.call([exe_filepath, '-f ', rundata_filepath])
-        return True
-    else:
-        successful_simulation = True
-        # Run the exe, passing outputs and errors to process so that they can be monitored
-        with Popen([exe_filepath, '-f ', rundata_filepath], stdout=PIPE, stderr=STDOUT,
-                   text=True) as process:  # stdin=PIPE
-            while successful_simulation:
-                out = process.stdout.readline().lstrip()  # .decode('utf-8')
-
-                # If user wants the timestep to be printed, print the output:
-                if print_timestep:
-                    print(out)
-
-                # Catch SHETRAN Pauses and skip to the next simulation:
-                if out.startswith("Fortran Pause"):
-                    print('\n"FORTRAN PAUSE" detected. Exiting simulation.', flush=True, end="\n")
-                    successful_simulation = False
-                    process.kill()
-                    break  # process.terminate() # process.communicate('\n') # process.****()
-
-                # Catch Fortran Errors and skip to the next simulation:
-                if out.startswith("forrtl"):  # or out.startswith('forrtl')
-                    print(f'\n Error detected. Exiting simulation. Error: \n {out}', flush=True, end="\n")
-                    successful_simulation = False
-                    process.kill()
-                    break
-
-                # Once finished, move on to the analysis:
-                if out.startswith('Normal completion'):
-                    break
-        return successful_simulation
+# def run_SHETRAN_skip_pause(exe_filepath, rundata_filepath, print_timestep=True, force_continue=False):
+#     """
+#     Add params...
+#     """
+#     if not force_continue:
+#         subprocess.call([exe_filepath, '-f ', rundata_filepath])
+#         return True
+#     else:
+#         successful_simulation = True
+#         # Run the exe, passing outputs and errors to process so that they can be monitored
+#         with Popen([exe_filepath, '-f ', rundata_filepath], stdout=PIPE, stderr=STDOUT,
+#                    text=True) as process:  # stdin=PIPE
+#             while successful_simulation:
+#                 out = process.stdout.readline().lstrip()  # .decode('utf-8')
+#
+#                 # If user wants the timestep to be printed, print the output:
+#                 if print_timestep:
+#                     print(out)
+#
+#                 # Catch SHETRAN Pauses and skip to the next simulation:
+#                 if out.startswith("Fortran Pause"):
+#                     print('\n"FORTRAN PAUSE" detected. Exiting simulation.', flush=True, end="\n")
+#                     successful_simulation = False
+#                     process.kill()
+#                     break  # process.terminate() # process.communicate('\n') # process.****()
+#
+#                 # Catch Fortran Errors and skip to the next simulation:
+#                 if out.startswith("forrtl"):  # or out.startswith('forrtl')
+#                     print(f'\n Error detected. Exiting simulation. Error: \n {out}', flush=True, end="\n")
+#                     successful_simulation = False
+#                     process.kill()
+#                     break
+#
+#                 # Once finished, move on to the analysis:
+#                 if out.startswith('Normal completion'):
+#                     break
+#         return successful_simulation
 
 
 def simple_run_simulation(software_path, library_path):
@@ -885,7 +833,7 @@ def simple_run_simulation(software_path, library_path):
     run_path = os.path.join(os.path.split(library_path)[0],
                             get_rundata_name_from_LibraryFile(library_path))
     os.chdir(software_path)
-    run_SHETRAN_skip_pause(exe_filepath='shetran.exe', rundata_filepath=run_path,
+    sf.run_SHETRAN_skip_pause(exe_filepath='shetran.exe', rundata_filepath=run_path,
                            print_timestep=False, force_continue=True)
 
 
