@@ -14,6 +14,11 @@ There is a yml file there and in the 01_Code folder that can be used for recreat
     1. Navigate to your Water Blades folder and paste in the yml file.
     2. conda env create --prefix C:\ProgramData\Water_Blade_Programs\BenSmith\SHETRAN_Optimise --file SHETRAN_Optimise_env_export.yml
 
+Bare in mind that this only calibrates the models based on the calibration period, the validation data is only returned
+ for the user.
+
+
+
 TODO --- Fixes ---
     -
 
@@ -32,6 +37,18 @@ TODO --- Planned Development Steps ---
 
 TODO --- Simulations ---
     - Analyse the results from 1001 to improve optimisation.
+    - Simple Soils - Chalky Bastads:
+        Optimise everything - big runs.
+        > (1) 39101 small, at top of groundwater catchment.
+        > (2) 39037 larger, nearby, at top of groundwater catchment. Test parameters from 39101
+        > (?) 42026 small, low down groundwater catchment - other side of London.
+        > (?) 39065 small, at top of further to the east.
+    - Simple Soils Moderate Permeability:
+        > (4) 25003 (Small, Northern, Moderate Permeability)
+        > (5) 23006 (Nearby, bigger)
+        > (?) 24003 (Nearby, bigger)
+        > (?) 23007 (Nearby, bigger)
+
 
 TODO --- Improvements ---
     - Consider using river baseflow as calibration data to get the GW correct.
@@ -53,9 +70,10 @@ TODO --- Improvements ---
     - Consider adding default calibration parameters from Younger or similar.
     - Change the delay_simulation_start application so that it is applied once at the start of the optimisation.
     - If the Groundwater Level is stationary then its objective functions will not be returned.
-    - Make the groundwater output directly using the water table elements file, not the H5 file, so that this is standardised (and easier)
-        > Then you can read this into your DASH app.
-
+    - Split the Calibration data into flow section and GW section.
+    - Now that the GW is output to a file, you could remove it from the H5 file.
+    - Should you base the 'best' run on the flow quantiles or something other than just the objective functions?
+    - Consider whether you can botch the water contents (i.e. does their absolute value matter or just relative?)
 """
 
 # --- IMPORT PACKAGES ---
@@ -66,11 +84,13 @@ import os
 import re
 import optuna  # https://optuna.readthedocs.io/en/stable/installation.html
 from functools import partial
-import pandas as pd
 
-# --- SET PATHS ---
+# ----------------------------------------------------
+# --- SECTION FOR USER EDITS -------------------------
+# ----------------------------------------------------
+
 # root = 'S:/02 - Python Optimiser/02_Simulations/PhD Simulations/'
-root = 'C:/BenSmith/'
+root = 'C:/Ben Smith/'
 
 # Set to True if you want to troubleshoot or test parameter changes without running SHETRAN:
 TROUBLESHOOTING_run_as_test = False
@@ -78,28 +98,31 @@ TROUBLESHOOTING_keep_simulation = False
 TROUBLESHOOTING_print_timestep = False
 
 # Set the number of processes to use (only applies if running on the blades (it will be 1 local PCs):
-Blade_Cores = 25
+Blade_Cores = 27
 
 # Set the number of trials (i.e. simulations to run):
-number_of_trials = 100
+number_of_trials = 1000
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
-Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_GW - 43018 - test/'
+Uncalibrated_Simulation_Folder = os.path.join(root, '02 - 42027 APM pycal')
 # Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_GW - 43018/'
 
 # Path to build optimised simulation:
-simulation_name = '43018'  # "33029"
+simulation_name = '42027'  # "33029"
+
+# If you would like to crop the simulation, set the simulation start date as different to the existing one (include spinup):
+Optimisation_simulation_start_date = '1998-01-01'  # 'yyyy-mm-dd' or None  '1980-01-01'
+
+
+# ----------------------------------------------------
+# --- END User Edits ---------------------------------
+# ----------------------------------------------------
 
 # Set Library File Name:
 Uncalibrated_LibraryFile_Name = f'{simulation_name}_LibraryFile.xml'
 
 # Set the file path to the CSV containing the optimisation parameters:
-optimisation_parameter_path = f'{Uncalibrated_Simulation_Folder}{simulation_name}_Optimise_Parameters.csv'
-
-# ---  SET SIMULATION START DATE ---
-
-# If you would like to crop the simulation, set the simulation start date as different to the existing one (include spinup):
-Optimisation_simulation_start_date = '1990-01-01'  # 'yyyy-mm-dd'
+optimisation_parameter_path = os.path.join(Uncalibrated_Simulation_Folder, f'{simulation_name}_Optimise_Parameters.csv')
 
 # Get the location of the SHETRAN executables. This depends on whether you're running on your laptop or Blade 1:
 blade = True if 'CEG-B0' in os.environ['COMPUTERNAME'] else False
@@ -107,10 +130,10 @@ blade = True if 'CEG-B0' in os.environ['COMPUTERNAME'] else False
 software = 'C:/ProgramData/Water_Blade_Programs/BenSmith/SHETRAN_snow_4.5.2/' if blade else "C:/BenSmith/Shetran-Model_EasySetup-Snow/"
 
 # Set a path for a folder to hold the optimisation outputs:
-Optimisation_output_folder = Uncalibrated_Simulation_Folder + 'Optimisation_Outputs/'
+Optimisation_output_folder = os.path.join(Uncalibrated_Simulation_Folder, 'Optimisation_Outputs')
 
 # Set the path for a file for tracking optimisation outputs:
-Optimisation_Tracker_path = Optimisation_output_folder + "Optimisation_Tracker.txt"  # Uncalibrated_Simulation_Folder
+Optimisation_Tracker_path = os.path.join(Optimisation_output_folder, "Optimisation_Tracker.txt")
 
 # ---  LOAD IN THE OPTIMISATION CSV ---
 tables, _ = read_multiple_tables_from_csv(optimisation_parameter_path)
@@ -136,13 +159,18 @@ level_file_name = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'File 
 
 # If the groundwater level calibration is being used then load in the rest of the relevant parameters:
 if len(level_file_name) > 0:
+    # load in the element number to calibrate against:
+    GW_element = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]
+    GW_datum_adjuster = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'GW_Datum_Adjuster'].values[0]
+
     # load in the groundwater timeseries:
     level_file_path = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Path'].values[0]
     level_file_path = level_file_path if len(level_file_path) > 2 else Uncalibrated_Simulation_Folder
     target_level = sf.load_recorded_groundwater_level(os.path.join(level_file_path, level_file_name))
 
-    # load in the element number to calibrate against:
-    GW_element = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]
+    # If the recorded groundwater data is a level (above datnum), convert it to a depth using the value from csv:
+    if float(GW_datum_adjuster) != 0:
+        target_level.Level = float(GW_datum_adjuster) - target_level.Level
 
     # Load in the calibration/validation dates:
     Date_Level_Cal_Start = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration_Start_Date'].values[0]
@@ -169,8 +197,12 @@ date_list = [Date_Flow_Cal_Start, Date_Flow_Cal_End, Date_Flow_Val_Start,
 min_date = min(date_list)
 max_date = max(date_list)
 
-if min_date < Optimisation_simulation_start_date:
-    print('--- WARNING --- CALIBRATION PERIOD EARLIER THAN MODEL START DATE (Optimisation_simulation_start_date) ---')
+if Optimisation_simulation_start_date is None:
+    Optimisation_simulation_start_date = SwapDateFormat(
+        sf.get_library_date(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name)),
+        year_first=True, sep_character='-')
+    if min_date < Optimisation_simulation_start_date:
+        print('--- WARNING --- CALIBRATION PERIOD EARLIER THAN MODEL START DATE (Optimisation_simulation_start_date)')
 
 
 def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
@@ -188,13 +220,13 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     if blade:
 
         # Create a new folder to run the simulation in:
-        simulation_folder = f"{Uncalibrated_Simulation_Folder}sim_{counter}/"
+        simulation_folder = os.path.join(Uncalibrated_Simulation_Folder, f"sim_{counter}/")
         if os.path.exists(simulation_folder):
             shutil.rmtree(simulation_folder)
         os.makedirs(simulation_folder)
 
         # Copy the library file and its linked inputs to the new folder:
-        copy_library_inputs(library_filepath=Uncalibrated_Simulation_Folder + Uncalibrated_LibraryFile_Name,
+        copy_library_inputs(library_filepath=os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name),
                             new_folder=simulation_folder)
 
     # If we are not running in parallel on a Blade then run simulations in the input folder with sequential IDs:
@@ -369,18 +401,18 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             # --- RIVER FLOW
             if optimise_flow:
                 # Load in the simulated river flow and calculate statistics:
-                sim_flow = sf.load_shetran_regular_discharge(
+                sim_flow = sf.load_shetran_discharge(
                     f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
-                    st=SwapDateFormat(Optimisation_simulation_start_date, year_first=False, sep_character='/'))
+                    simulation_start_date=SwapDateFormat(Optimisation_simulation_start_date,
+                                                         year_first=False, sep_character='/'))
 
-                pcal = sf.obj_functions(recorded_discharge=target_flow, simulated_discharge=sim_flow,
-                                     period=[Date_Flow_Cal_Start, Date_Flow_Cal_End],
-                                     return_flows=True)
+                pcal = sf.obj_functions(recorded_timeseries=target_flow, simulated_timeseries=sim_flow,
+                                        period=[Date_Flow_Cal_Start, Date_Flow_Cal_End], return_flows=True)
                 f_NSE_cal = pcal['NSE'][0]
                 f_KGE_cal = pcal["KGE"][0]
 
-                pval = sf.obj_functions(recorded_discharge=target_flow, simulated_discharge=sim_flow,
-                                  period=[Date_Flow_Val_Start, Date_Flow_Val_End])
+                pval = sf.obj_functions(recorded_timeseries=target_flow, simulated_timeseries=sim_flow,
+                                        period=[Date_Flow_Val_Start, Date_Flow_Val_End])
                 f_NSE_val = pval['NSE'][0]
                 f_KGE_val = pval["KGE"][0]
 
@@ -388,24 +420,17 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             if optimise_level:
                 # Load in the simulated groundwater level:
                 if len(level_file_name) > 0:
-                    # gwl = load_shetran_h5(h5_path=f'{simulation_folder}output_{simulation_name}_shegraph.h5',
-                    #                       element_number=int(GW_element), h5_variable='  1 ph_depth',
-                    #                       start_date=Optimisation_simulation_start_date)
 
                     # Load in the SHETRAN generated groundwater level output (from watertable element):
                     gwl = sf.load_shetran_regular_groundater_level(
                         f'{simulation_folder}output_WaterTable_Element{GW_element}.txt',
                         st=Optimisation_simulation_start_date)
 
-                    # Change the index to date time so that we can subset more easily prior to the obj_functions:
-                    # gwl.index = pd.to_datetime(gwl.index)
-                    # target_level.index = pd.to_datetime(target_level.index)
-
                     # Calculate the RMSE using the raw timeseries data:
 
                     # Method 1 - raw datasets
                     return_merged_gw_levels = True
-                    Level_obj = sf.obj_functions(recorded_discharge=target_level, simulated_discharge=gwl,
+                    Level_obj = sf.obj_functions(recorded_timeseries=target_level, simulated_timeseries=gwl,
                                                  period=[Date_Level_Cal_Start, Date_Level_Cal_End], return_flows=return_merged_gw_levels)
 
                     # # Method 2 - normalised against themselves:
@@ -486,7 +511,7 @@ if not os.path.exists(Optimisation_output_folder):
 with open(Optimisation_Tracker_path, "w") as c:
     c.write("Trial Number, Flow NSE (calibration), Flow KGE (calibration), "
             "Flow NSE (valibration), Flow KGE (valibration), "
-            "RMSE, Pearsons, Level KGE (calibration) R\n")
+            "RMSE, Pearsons, Level KGE (calibration)\n")
 
 # Create a study object and optimize:
 number_of_jobs = Blade_Cores if blade else 1
@@ -512,13 +537,17 @@ study_parameters = partial(objective_SHETRAN_MultiObjecive,
 
 study.optimize(study_parameters, n_trials=number_of_trials, n_jobs=number_of_jobs, show_progress_bar=True)
 
-# Print the best parameters:
-# print_best_parameters(study.best_trials)
-
 # Write a optimisation report:
-build_optimisation_report(study.trials, obj_function_names, multiobjective=True).to_csv(Optimisation_output_folder + 'Optimisation Report.csv', index=False)
+build_optimisation_report(study.trials, obj_function_names, multiobjective=True).to_csv(
+    os.path.join(Optimisation_output_folder, 'Optimisation Report.csv'), index=False)
 
-# Edit the format of the
+# Print the best parameters:
+# print(study.best_trials)
+# print(study.best_trials[0].params)
+# print_best_parameters(study.best_trials)  # Only works with single parameter
+
+# Try to make a plot...
+optuna.visualization.plot_pareto_front(study)  # This wont work... but consider making it into something that does.
 
 # # Run the original simulation:
 # simple_run_simulation(software, os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name))
