@@ -6,6 +6,8 @@ import pandas as pd
 import subprocess
 import re
 import optuna
+from scipy.stats import pearsonr
+import numpy as np
 
 # Import general SHETRAN functions:
 import sys
@@ -167,11 +169,17 @@ def extract_xml_parameter(xml_line):
 #     return DateString_flipped
 
 
-def SwapDateFormat(DateString, year_first=True, sep_character='/'):
-    #     """
-    #     DateString: Date with format "1985-01-01" will be returned as "01/01/1985" ad vise versa
-    #     This could be combined with SwapDateFormat_list if you wanted.
-    #     """
+'''
+def SwapDateFormat(DateString, year_first=True, sep_character='/'):  # Moved to PSF
+    """
+    Function to swap date format between "dd-mm-yyyy" and "yyyy-mm-dd" (or with '/' instead of '-')
+
+    This could be combined with SwapDateFormat_list if you wanted.
+    param DateString: Date with format "dd-mm-yyyy" or "yyyy-mm-dd"
+    param year_first: Boolean - True if the year is the first part of the date, else False
+    param sep_character: The character to use to separate the date parts in the output string
+    Note that the input date can use either '-' or '/' as a separator, but the output will use sep_character.
+    """
     # Normalize input separator
     normalized_date = DateString.replace('/', '-')
 
@@ -194,19 +202,25 @@ def SwapDateFormat(DateString, year_first=True, sep_character='/'):
     return date_obj.strftime(output_format)
 
 
-def to_date(date):
+def to_date(date): # Moved to PSF
+    """
+    Converts a date string into a datetime object.
+    :param date: A string of a date - can me year first or last. Seperator can be '-' or '-'.
+    :return: datetime object
+    """
     formatted_date = SwapDateFormat(DateString=date, year_first=True, sep_character='/')
     date_date = datetime.strptime(formatted_date, "%Y/%m/%d")
     return date_date
 
-# def get_rundata_name_from_LibraryFile(library_path):
-#     """
-#     Use the library file name to get a rundata file name.
-#     """
-#     lib_name = os.path.split(library_path)[-1]
-#     sim_name = lib_name.split('_Library')[0]
-#     run_name = f'rundata_{sim_name}.txt'
-#     return run_name
+def get_rundata_name_from_LibraryFile(library_path):
+    """
+    Use the library file name to get a rundata file name.
+    """
+    lib_name = os.path.split(library_path)[-1]
+    sim_name = lib_name.split('_Library')[0]
+    run_name = f'rundata_{sim_name}.txt'
+    return run_name
+'''
 
 def delay_simulation_start(library_path, start_date, buffer_days=0):
     """
@@ -232,8 +246,8 @@ def delay_simulation_start(library_path, start_date, buffer_days=0):
     met_inputs = list(set([extract_xml_parameter(met_input) for met_input in met_inputs]))  # (Remove duplicates)
 
     # Get the original simulation start date from the library file:
-    d1 = to_date(psf.get_library_date(library_path))
-    d2 = to_date(start_date)
+    d1 = psf.to_date(psf.get_library_date(library_path))
+    d2 = psf.to_date(start_date)
     # Get the difference between the two dates:
     # If the desired start if after the pre-set start then run through the met data, read it, crop it, and write it:
     d_diff = (d2 - d1).days - buffer_days
@@ -263,7 +277,7 @@ def delay_simulation_start(library_path, start_date, buffer_days=0):
             # end = time.time()
             # print(end - start)
 
-        # print(f'setting library start date: {SwapDateFormat(start_date)}, {library_path}')
+        # print(f'setting library start date: {psf.SwapDateFormat(start_date)}, {library_path}')
         set_library_date(library_path, start_date, start=True)
 
 
@@ -279,11 +293,20 @@ def min_max_normalise_levels_on_other(series, series_to_normalise_against):
 
 
 # --- EDIT INPUT AND LIBRARY FILES ---
-def copy_library_inputs(library_filepath, new_folder):
-    # Set a list of the names of the required files in the library file:
-    required_files = ["<DEMMeanFileName>", "<DEMminFileName>", "<MaskFileName>", "<VegMap>", "<SoilMap>", "<LakeMap>",
-                      "<PrecipMap>", "<PeMap>", "<PrecipitationTimeSeriesData>", "<EvaporationTimeSeriesData>",
-                      "<MaxTempTimeSeriesData>"]
+def copy_library_inputs(
+        library_filepath, new_folder,
+        required_files=["<DEMMeanFileName>", "<DEMminFileName>", "<MaskFileName>", 
+                        "<VegMap>", "<SoilMap>", "<LakeMap>", 
+                        "<PrecipMap>", "<PeMap>", "<PrecipitationTimeSeriesData>", 
+                        "<EvaporationTimeSeriesData>", "<MaxTempTimeSeriesData>"],
+                        copy_library=True):
+    """
+    Copy the library file and all the required files to a new folder.
+    :param: library_filepath: Path to the library file to copy from.
+    :param: new_folder: Path to the new folder to copy to.
+    :param: required_files: List of strings to search for in the library file to identify required files.
+    """
+
 
     # Load in the library file and add relevant lines to a list:
     library_lines = []
@@ -297,13 +320,14 @@ def copy_library_inputs(library_filepath, new_folder):
     old_folder = os.path.dirname(library_filepath)
 
     # Copy library file across:
-    shutil.copyfile(library_filepath, os.path.join(new_folder, os.path.basename(library_filepath)))
+    if copy_library:
+        shutil.copyfile(library_filepath, os.path.join(new_folder, os.path.basename(library_filepath)))
 
     # Run through the files from the library file and copy them across to the new folder:
     for file in library_lines:
         file_name = file.split(">")[1].split("<")[0]
         shutil.copyfile(os.path.join(old_folder, file_name), os.path.join(new_folder, file_name))
-
+        
 
 def edit_xml_variable(filepath, variable, value):
     # Read file in read mode 'r'
@@ -322,7 +346,7 @@ def edit_xml_variable(filepath, variable, value):
 def set_library_date(library_path, date, start):
     # date: str - "dd/mm/yyyy"
     # start: True or False depending on whether you want to edit the start or the end date
-    date = SwapDateFormat(date, year_first=False, sep_character='/')
+    date = psf.SwapDateFormat(date, year_first=False, sep_character='/')
     values = date.split("/")
     prefix = "Start" if start else "End"
     edit_xml_variable(filepath=library_path, variable=prefix + "Day", value=values[0])
@@ -536,8 +560,7 @@ def SwapDateFormat_list(dates: list):
     dates: a list of dates to be converted into yyyy/mm/dd format
     Essentially the only difference between this and SwapDateFormat is that this is on a list...
     """
-
-    return [SwapDateFormat(date, True, '/') for date in dates]
+    return [psf.SwapDateFormat(date, True, '/') for date in dates]
 
 
 def bfb_scrape_catchment_grid(vsd_filepath):
@@ -684,25 +707,51 @@ def find_vds_soil_categories(vsd_filepath, target_value):
 
 def modify_vsd_grid(grid_lines, matching_categories, active_cell_value):
     """
-    active cell value should be a 6 or a 1 for :VS17 and :VS18 respectively
+    Active cell value should be a 6 or a 1 for :VS17 and :VS18 respectively
+    The format of this should normally be something like:
+    :VS17 - grid of types of head boundary conditions
+      8 0000000000000000000000
+      7 0000660000006666000000
+      6 0000666666666666600000
+      5 0000666666666666660000
+      4 0000666666666666666660
+      3 0066666666600066600060
+      2 0666600606000000000000
+      1 0000000000000000000000
+    Even if the VS08c has tabs, this should be a block without spaces. Spaces are only required when there are >9
+    boundary conditions (as this would mean that values in the grid have double digits and therefore require tab
+    separation). This code will read the lines differently depending on the number of soil columns, as this will
+    affect the layout of VS08c.
     """
     modified_lines = []
 
+    tab_format = True if (len(grid_lines[1][7:]) - len(grid_lines[1][7:].replace(' ', ''))) > 7 else False
+
+
     for line in grid_lines:
+        new_grid_data = ""
+
         # Separate the row number and the grid data
         row_number = line[:7]  # includes spaces to preserve alignment
         grid_data = line[7:].strip()
 
         # Replace each character in the grid data
-        new_grid_data = ""
-        for char in grid_data:
-            if char.isdigit():
+        if not tab_format:
+            for char in grid_data:
+                # if char.isdigit():
                 if int(char) in matching_categories:
                     new_grid_data += active_cell_value
                 else:
                     new_grid_data += "0"
-            else:
-                new_grid_data += char  # keep any non-digit characters unchanged
+                # else:
+                #     new_grid_data += char  # keep any non-digit characters unchanged, not sure when we need this...
+        else:
+            grid_split = grid_data.split()
+            for number in grid_split:
+                if int(number) in matching_categories:
+                    new_grid_data += active_cell_value
+                else:
+                    new_grid_data += "0"
 
         # Recombine the row number and modified grid
         modified_lines.append(f"{row_number} {new_grid_data}\n")
@@ -749,7 +798,7 @@ def bfb_create_input_bfb(bfb_filepath, times, values):
     times = SwapDateFormat_list(times)
 
     # Reformt the values into decimal from scientific format (8dps is enough for >=1mm/day):
-    values = ['{:.8f}'.format(v) for v in values]
+    values = ['{:.10f}'.format(v) for v in values]
 
     # Write the header:
     with open(bfb_filepath, 'w') as bfb:
@@ -806,6 +855,36 @@ def bfb_create_input_bfb(bfb_filepath, times, values):
 
 
 def bfb_add_SHETRAN_baseflow_boundary(vsdfilepath, bfbfilepath, bfb_times, bfb_values, rundatafilepath, baseflow_soils):
+    """
+    This function will add a baseflow boundary to the SHETRAN inputs. It will:
+        - Add a VS11 frame to the VSD file (if not already present) with 1 baseflow boundary
+        - Create a grid of 1's and 6's in VS17 and VS18 respectively, where 6 indicates a baseflow boundary
+            and 1 indicates user defined head boundary.
+        - Create a BFB file with the times and values provided.
+        - Edit the rundata file to include the BFB file as element 35.
+    Params:
+        - vsdfilepath: Path to the VSD file to edit.
+        - bfbfilepath: Path to the BFB file to create.
+        - bfb_times: List of times in 'yyyy/mm/dd' format.
+        - bfb_values: List of baseflow values in CUMECS (you can use mmPERday_to_cumecs if you want help converting).
+        - rundatafilepath: Path to the rundata file to edit.
+        - baseflow_soils: List of soil types (as in the VSD file) to which the baseflow boundary should be applied.
+    Note:
+        - Ensure that the lengths of bfb_times and bfb_values are the same.
+        - Ensure that the baseflow_soils are correctly specified as per the VSD file.
+        - The function assumes that the VSD file is correctly formatted and that the necessary frames can be added.
+
+    Example usage:
+        bfb_add_SHETRAN_baseflow_boundary(
+            vsdfilepath='path/to/file.vsd',  # Existing file
+            bfbfilepath='path/to/file.bfb',  # Will be created
+            bfb_times=['2020/01/01', '2020/02/01'],  # Dates of baseflows below
+            bfb_values=[1.0, 2.5],  # Base flows in mm/day. Positive values indicate flow into the model. Values between will be linearly interpolated (?)
+            rundatafilepath='path/to/rundata.txt',  # Path to existing run data file.
+            baseflow_soils=['1', '2']  # Soil types as per the library file.
+        )
+    """
+
     bfb_add_VS11_flowboundary(vsd_filepath=vsdfilepath)
     grid1s = bfb_create_baseflow_grid(baseflow_soils, vsdfilepath, '1')  # bfb_scrape_catchment_grid(vsd_filepath=vsdfilepath)
     grid6s = bfb_create_baseflow_grid(baseflow_soils, vsdfilepath, '6')
@@ -820,25 +899,25 @@ def mmPERday_to_cumecs(value):
     """
     This is used in the BFB file to simplify the input - (mm/day are simpler to understand than cumecs), though this
      can be revised. 1 mm/day is 0.00000011574074 cumecs - this is added to the BFB as a scientific number, which
-     isn't ideal, so we round it to 8 decimal places.
+     isn't ideal, so we round it to 10 decimal places. If you round it to less than 10 then it starts to differ
+     from the value in the mass balance (e.g. 0.0000001 is about 87% of 0.000000115).
 
     Base flow boundary units: The SHETRAN instructions state that this should be given in cumecs and we assume that
-    this is for a whole cell. However, this seems to cause issues. Instead, I think that this should be given as m/s
-    or m3/s for a single meter squared (so essentially still m/s). Evidence for this is that when the flow rate is
-    entered in mm/day and then converted using the function below, the resulting value is matched very closely in the
-    mass balance file (Cum. Aqu. Flow). There are some differences, one to be aware of is that if you are only
-    applying the base flow boundary to some of the cells it will be approximately reduced by this number.
+    this is for a whole cell. However, this seems to cause issues. Instead, BS and SB think that this should be given
+    as m/s (or m3/s) for a single meter squared (so essentially still m/s).
+    Evidence for this is that when the flow rate is entered in mm/day and then converted using the function below,
+    the resulting value is matched very closely in the mass balance file (Cum. Aqu. Flow), which also gives flows
+    in mm/day. There are some differences, one to be aware of is that if you are only applying the base flow boundary
+    to some of the cells it will be approximately reduced by this number.
     """
-    # return round(value / 100 / 24 / 60 / 60, 8)
 
     # convert from mm/day to m/day
     m = value / 1000
-    # apply that across a whole cell (1000m) <-- this seems to cause issues see doc string above.
-    m3 = m  # *1000*1000
-    # convert from m^3/day to m^3/s:
-    m3s = m3 / (24 * 60 * 60)
 
-    return round(m3s, 8)
+    # convert from m/day to m/s:
+    m3s = m / (24 * 60 * 60)
+
+    return round(m3s, 10)
 
 
 # --- RUN SHETRAN ---
@@ -883,6 +962,12 @@ def mmPERday_to_cumecs(value):
 
 # --- OPTIMISATION SPECIFIC FUNCTIONS ---
 def read_multiple_tables_from_csv(file_path, table_start_indicator='>'):
+    """
+    :param file_path:
+    :param table_start_indicator:
+    :return: tables and lines, so make sure to return this to two items (e.g. tables, _ = read_multiple_tables...)
+    """
+
     with open(file_path, 'r') as file:
         lines = file.readlines()
 
@@ -928,6 +1013,40 @@ def read_multiple_tables_from_csv(file_path, table_start_indicator='>'):
     # table_names = [h.columns[0].lower().replace('-', '').strip() for h in tables]
 
     return tables, lines
+
+
+
+def set_parameter_step_and_log(lo_float, up_float):
+    """
+    This will decide what step the parameter generator should use.
+    if the lower bound is below 1 and the upper bound is >= 100 times larger, then it will be a logarithmic step,
+    else it will be linear.
+    This seems to work as expected, although a range of 0.01-100 grows logarithmically, but then plateaus.
+    """
+    # Only find step & log variables if using numbers and not strings:
+    if type(lo_float) == str:  # (i.e. soil names)
+        m_step = None
+        m_log = False
+    else:
+        # Set the step to be used in the parameter selection:
+        # if lo_float == 0:
+        #     # e.g. 0-1, 0-50
+        #     m_step = round(up_float / 20, 4)
+        #     m_log = False
+
+        # If the upper is 100 times larger than the lower, and the lower is between 0-1, then use a log scale:
+        if (up_float / lo_float >= 100) and (lo_float > 0) and (lo_float < 1):
+            # e.g 0.01-1 or 0.1-10
+            m_step = None
+            m_log = True
+        # If not then set the steps to be linear with 10 steps between the upper and lower:
+        # You can use more steps, but bare in mind that the number of combinations is number_of_steps^number_or_parameters.
+        else:
+            # e.g. -5-5, 0-50, 5-25, 0.1-0.6
+            m_step = round((up_float - lo_float) / 10, 4)
+            m_log = False
+
+    return m_step, m_log
 
 
 def set_trial_parameters(name, lower, upper, original_value, trial, method_step=None, method_log=False):
@@ -1049,35 +1168,6 @@ def print_best_parameters(best_trial):
         print(f'    {key}: {value}')
 
 
-def set_step_and_log(lo_float, up_float):
-    """
-    This will decide what step the parameter generator should use.
-    if the lower bound is below 1 and the upper bound is >= 100 times larger, then it will be a logarithmic step,
-    else it will be linear.
-    This seems to work as expected, although a range of 0.01-100 grows logarithmically, but then plateaus.
-    """
-    # Only find step & log variables if using numbers and not strings:
-    if type(lo_float) == str:  # (i.e. soil names)
-        m_step = None
-        m_log = False
-    else:
-        # Set the step to be used in the parameter selection:
-        # if lo_float == 0:
-        #     # e.g. 0-1, 0-50
-        #     m_step = round(up_float / 20, 4)
-        #     m_log = False
-        if (up_float / lo_float >= 100) and (lo_float < 1) and (lo_float > 0):
-            # e.g 0.01-1 or 0.1-10
-            m_step = None
-            m_log = True
-        else:
-            # e.g. -5-5, 0-50, 5-25, 0.1-0.6
-            m_step = round((up_float - lo_float) / 20, 4)
-            m_log = False
-
-    return m_step, m_log
-
-
 def is_numerical(s):
     """
     This function checks if a string can be converted to a float.
@@ -1120,7 +1210,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     :param Optimisation_Tracker_path: The path to the optimisation tracker file.
     :param obj_function_results: A list of the objective functions to be used in the calibration. These must match those in the CSV.
     :param software: The software folder (e.g., 'C:/SHETRAN_snow_4.5.2/').
-    :param Optimisation_simulation_start_date: The start date of the optimisation simulation. If None, it will be set to the start date of the uncalibrated library file.
+    :param Optimisation_simulation_start_date: The start date of the optimisation simulation. If None, it will be set to the start date of the uncalibrated library file. TODO - Specify date format.
     :param blade: If True, the simulation will be run in parallel on a Blade server.
     :param print_timestep: Whether to print the timestep during the simulation, this can be helpful for error checking.
     :param run_as_test: If True, the simulation will not be setup but not run, and the objective function values will be returned as zeros.
@@ -1193,15 +1283,16 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
 
     # If the optimisation simulation start date is not specified, then use the start date of the uncalibrated library file:
     if Optimisation_simulation_start_date is None:
-        Optimisation_simulation_start_date = SwapDateFormat(
+        Optimisation_simulation_start_date = psf.SwapDateFormat(
             psf.get_library_date(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name)),
             year_first=True, sep_character='-')
-    if to_date(min_date) < to_date(Optimisation_simulation_start_date):
+    if psf.to_date(min_date) < psf.to_date(Optimisation_simulation_start_date):
         print(
             '--- WARNING --- CALIBRATION PERIOD EARLIER THAN MODEL START DATE (Optimisation_simulation_start_date), setting Optimisation_simulation_start_date to the library file start date.')
-        Optimisation_simulation_start_date = SwapDateFormat(
+        Optimisation_simulation_start_date = psf.SwapDateFormat(
             psf.get_library_date(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name)),
             year_first=True, sep_character='-')
+        
 
     # --- SET UP THE TRIAL SIMULATION ---
 
@@ -1302,7 +1393,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                 high_float = convert_to_float(p_up)
 
                 # Get values/settings for the method_step and method_log for setting the trial parameters:
-                m_step, m_log = set_step_and_log(low_float, high_float)
+                m_step, m_log = set_parameter_step_and_log(low_float, high_float)
 
                 # Generate a new parameter (or keep the old one)
                 parameter = set_trial_parameters(
@@ -1322,15 +1413,15 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             edit_xml_line(filepath=new_library_file, oldline=library_text_line, newline=new_library_text_line)
 
     # Shorten the simulation to the relevant period for calibration:
-    original_model_end = SwapDateFormat(psf.get_library_date(new_library_file, start=False), True, '-')
+    original_model_end = psf.SwapDateFormat(psf.get_library_date(new_library_file, start=False), True, '-')
     # If running on the Blade, you can overwrite the duplicated met inputs and edit the model start time:
     if blade:
         # if Optimisation_simulation_start_date > format_bfb_dates([psf.get_library_date(new_library_file)])[0]:
-        if to_date(Optimisation_simulation_start_date) > to_date(psf.get_library_date(new_library_file)):
+        if psf.to_date(Optimisation_simulation_start_date) > psf.to_date(psf.get_library_date(new_library_file)):
             # print(f'Cropping model start to {Optimisation_simulation_start_date}')
             delay_simulation_start(new_library_file, Optimisation_simulation_start_date, buffer_days=0)
     # Change the simulation end date if this is beyond the final calibration/validation date:
-    if to_date(original_model_end) > to_date(max_date):
+    if psf.to_date(original_model_end) > psf.to_date(max_date):
         # print(f'Cropping model end to {max_date}')
         set_library_date(new_library_file, max_date, start=False)
 
@@ -1408,7 +1499,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                 # Load in the simulated river flow and calculate statistics:
                 sim_flow = psf.load_shetran_discharge(
                     f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
-                    simulation_start_date=SwapDateFormat(Optimisation_simulation_start_date,
+                    simulation_start_date=psf.SwapDateFormat(Optimisation_simulation_start_date,
                                                          year_first=False, sep_character='/'))
 
                 pcal = psf.obj_functions(recorded_timeseries=target_flow, simulated_timeseries=sim_flow,
@@ -1420,6 +1511,10 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                                          period=[Date_Flow_Val_Start, Date_Flow_Val_End])
                 f_NSE_val = pval['NSE'][0]
                 f_KGE_val = pval["KGE"][0]
+
+                # TROUBLESHOOTING: sometimes it is useful to print the flows to check against what you expect:
+                # pcal['Flows'].to_csv(f'C:/BenSmith/AnglianWater/Optimisation_Runs/flows_{counter}.csv')
+
 
             # --- GROUNDWATER LEVEL - Calculate if possible, only use is desired.
             # If all of the components are there to do a GW comparison then do this:
@@ -1463,7 +1558,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         else:
             f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = -100, -100, -100, -100, -100, -100, -100
 
-        obj_out = f'{f_NSE_cal},{f_KGE_cal},{f_NSE_val},{f_KGE_val},{RMSE},{PSC}, {l_KGE_cal}'
+        obj_out = f'{f_NSE_cal},{f_KGE_cal},{f_NSE_val},{f_KGE_val},{RMSE},{PSC},{l_KGE_cal}'
 
         # --- TIDY UP ---
 
@@ -1508,3 +1603,98 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             obj_function_outputs = 'ERROR, no parameters to optimise, change ">OBJECTIVE FUNCTIONS ---"'
 
     return obj_function_outputs
+
+
+# Create a function that loads in the Optimisation Report.csv file and assesses the correlation between parameters and performance.
+def parameter_sensitivity(optimisation_report_path, sensitivity_output_path=None, output_at_input=False, performance_threshold=0):
+    """
+    This function loads in the optimisation report CSV file and assesses the correlation between parameters and performance.
+    It then saves the results to a new CSV file.
+    :param optimisation_report_path: The path to the optimisation report CSV file.
+    :param sensitivity_output_path: The path to save the sensitivity analysis CSV file.
+    :return: A dataframe containing the sensitivity analysis results.
+    """
+
+    # Load in the optimisation report:
+    report = pd.read_csv(optimisation_report_path, index_col = [0])
+
+    report = report.loc[report['Flow_NSE']>0]
+
+    # Get a list of all the column names:
+    column_names = report.columns.tolist()
+
+    # Separate the parameter columns and performance columns:
+    performance_columns = [c for c in column_names if 'nse' in c.lower() or 'KGE' in c.lower() or 'rmse' in c.lower() or 'pearsons' in c.lower()]
+    parameter_columns = [c for c in column_names if c not in performance_columns]
+
+    # Build a list of results, then create the DataFrame at the end:
+    results_list = []
+
+    # Loop through each parameter and performance metric and calculate the correlation:
+    for param in parameter_columns:
+        for perf in performance_columns:
+
+            # For NSE and KGE, only use values where the performance is > performance_threshold (this gives a more useful correlation statistic):
+            if 'nse' in perf.lower() or 'kge' in perf.lower():
+                report_calc = report[report[perf]>performance_threshold]
+            else:
+                report_calc = report
+
+            # Calculate the correlation and p-value:
+            corr, p_value = pearsonr(report_calc[param], report_calc[perf])
+
+            # The relationships are not always linear - they are sometimes logarithmic or a bell curve. Calculate these too:
+            # Logarithmic:
+            if all(report_calc[param] > 0):  # Log only works for positive values
+                log_param = np.log(report_calc[param])
+                log_corr, log_p_value = pearsonr(log_param, report_calc[perf])
+
+            # Bell curve - 2nd order polynomial:
+            poly_coeffs = np.polyfit(report_calc[param], report_calc[perf], 2)
+            poly_fit = np.poly1d(poly_coeffs)
+            poly_perf = poly_fit(report_calc[param])
+            poly_corr, poly_p_value = pearsonr(poly_perf, report_calc[perf])
+            # # If the correlation is NaN (e.g. if the parameter is constant), set to 0:
+            # if np.isnan(corr):
+            #     corr = 0
+            #     poly_p_value = 1
+            # # If the p-value is NaN, set to 1:
+            # if np.isnan(poly_p_value):
+            #     p_value = 1
+            # # Round the correlation and p-value to 2 decimal places:
+            # corr = round(corr, 2)
+            # p_value = round(p_value, 2)
+
+            # Add the result as a dictionary to the list:
+            results_list.append({'Parameter': param,
+                                 'Performance_Metric': perf,
+                                 'Linear_Correlation': corr,
+                                 'Linear_P_Value': p_value,
+                                 'Log_Correlation': log_corr,
+                                 'Log_P_Value': log_p_value,
+                                 'Poly_Correlation': poly_corr,
+                                 'Poly_P_Value': poly_p_value})
+
+    # Create the DataFrame from the list of dictionaries:
+    sensitivity_results = pd.DataFrame(results_list, columns=['Parameter', 'Performance_Metric', 
+                                                              'Linear_Correlation', 'Linear_P_Value', 
+                                                              'Log_Correlation', 'Log_P_Value', 
+                                                              'Poly_Correlation', 'Poly_P_Value'])
+
+    # Round the values to 2 decimal places:
+    sensitivity_results['Linear_Correlation'] = sensitivity_results['Linear_Correlation'].round(2)
+    sensitivity_results['Linear_P_Value'] = sensitivity_results['Linear_P_Value'].round(2)
+    sensitivity_results['Log_Correlation'] = sensitivity_results['Log_Correlation'].round(2)
+    sensitivity_results['Log_P_Value'] = sensitivity_results['Log_P_Value'].round(2)
+    sensitivity_results['Poly_Correlation'] = sensitivity_results['Poly_Correlation'].round(2)
+    sensitivity_results['Poly_P_Value'] = sensitivity_results['Poly_P_Value'].round(2)
+
+    # # Either save to desired output or in the same folder as the optimisation report:
+    if sensitivity_output_path is not None:
+        sensitivity_results.to_csv(sensitivity_output_path, index=False)
+    elif output_at_input:
+        sensitivity_output_path = os.path.join(os.path.dirname(optimisation_report_path), 'Parameter_Sensitivity_Analysis.csv')
+        sensitivity_results.to_csv(sensitivity_output_path, index=False)
+
+    return sensitivity_results
+
