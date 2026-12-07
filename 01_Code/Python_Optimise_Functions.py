@@ -1,3 +1,8 @@
+# TODO:
+#   - Consider (and test) whether the value of bad simulations should be set to +/-100 or whether 
+#       this is too harsh a punishment. Perhaps RMSE max should be limited to the catchment depth.
+#   - Add the number of runs to the optimisation csv? 
+
 # --- Import Packages ---
 import os
 from datetime import datetime
@@ -12,11 +17,9 @@ import numpy as np
 # Import general SHETRAN functions:
 import sys
 
-sys.path.append("I:/SHETRAN_GB_2021/01_Scripts/Other/OFFLINE Generic Catchment Setup Script/")
-import SHETRAN_Post_Simulation_Functions as psf
-
-sys.path.append("I:/SHETRAN_GB_2021/01_Scripts/Other/OFFLINE Generic Catchment Setup Script/")
-import SHETRAN_GB_Master_Setup_Functions as msf
+sys.path.append("I:/SHETRAN_GB_2021/01_Scripts/SHETRAN_UK_Generic_Catchment_Setup_Scripts/")
+import Functions_Model_Set_Up as SHE_setup
+import Functions_Model_Visualisation as SHE_visualise
 
 
 # import optuna  # https://optuna.readthedocs.io/en/stable/installation.html
@@ -149,7 +152,182 @@ def extract_xml_parameter(xml_line):
     return xml_line.split('>')[1].split('<')[0]
 
 
-# def SwapDateFormat(DateString, year_first=True, sep_character='/'):
+def extract_xml_chunk(LibraryFile_path: str, chunk_id: str):
+    """
+    :param LibraryFile_path str: path to a library file
+    :param chunk_id str: SoilDetail or SoilProperty or VegetationDetail
+    return a table (pandas DataFrame) of text section from the library file. Format will be mix of text and numeric.
+    """
+
+    # Read in the library file:
+    lib_lines = read_library_file(LibraryFile_path)
+
+    # Extract the section that we've interested in from the library file:
+    chunk_lines = []
+    for line in lib_lines:
+        if f'<{chunk_id}>' in line:
+            chunk_lines.append(extract_xml_parameter(line).split(','))
+
+    # Convert the chunk to a dataframe:
+    lib_df = pd.DataFrame(chunk_lines)
+    lib_df.columns = [x.strip() for x in lib_df.iloc[0]]  # grab the first row for the header
+    lib_df = lib_df[1:]  # take the data less the header row
+
+    return lib_df
+
+
+def count_landcover_uses(LibraryFile_path: str, type_column: str=None, as_area_percentage:bool=False, write_path=None):
+    """
+    This has been edited - do not use it for soils as it doesn't work.
+    :param LibraryFile_path str: path to a library file
+    :param chunk_id str: SoilDetail or VegetationDetail [NO LONGER USED]
+    :param type_column str: The name of the soil or land cover type column (e.g. 'Soil Type' or 'Veg Type #' in older SHETRAN 'Soil Number' or 'Land Cover Number' in newer versions).
+    return a pandas DataFrame of each subsurface soil type and the number of cells that it is used on.
+    """
+
+    # Load the soil map:
+    lib_lines = read_library_file(LibraryFile_path)
+
+    # if 'soil' in chunk_id.lower():
+    #     map_id = '<SoilMap>'
+    #     if type_column == None:
+    #         type = 'Soil Type'
+    #     else:
+    #         type = type_column
+    # else:
+    # map_id = '<VegMap>'
+    if type_column == None:
+        type = 'Veg Type #'
+    else:
+        type = type_column
+
+    for line in lib_lines:
+        if '<VegMap>' in line:
+            map_path = extract_xml_parameter(line)
+            break
+    map, _, _, _, _, _, _, _, _ = SHE_setup.read_ascii_raster(os.path.join(os.path.dirname(LibraryFile_path), map_path),
+                                                       data_type=int, return_metadata=True, replace_NA=False)
+
+    # Count the number of each value in map:
+    unique_values, counts = np.unique(map, return_counts=True)
+    count_dict = dict(zip(unique_values, counts))
+    if -9999 in count_dict.keys():
+        del count_dict[-9999]  # (Remove -9999)
+
+    # # TROUBLESHOOTING:
+    # print(count_dict)
+
+    lib_df = extract_xml_chunk(LibraryFile_path, 'VegetationDetail')
+
+    # Create a count of the number of times each element is used in the map:
+    lib_df['Count'] = lib_df.iloc[:, 0].map(lambda x: count_dict.get(int(x.strip()), 0))
+
+    # Trim to just the type and count columns:
+    lib_df = lib_df[[type, 'Count']]
+
+    # # TROUBLESHOOTING:
+    # print(lib_df)
+
+    # Group by the type:
+    total_coverage = lib_df.groupby([type]).sum()
+
+    # Order numerically:
+    total_coverage = total_coverage.sort_index(key=lambda idx: idx.astype(int))
+
+    # Check whether you need to write the data:
+    write = True if write_path is not None else False
+    
+    # Convert to percentage of area if required:
+    if as_area_percentage:
+        mask_name = SHE_setup.get_library_parameter(LibraryFile_path, parameter_string='MaskFileName')
+        lib_folder = os.path.dirname(LibraryFile_path)
+        mask_path = os.path.join(lib_folder, mask_name)
+        mask_area = SHE_visualise.mask_area(mask_path, valid=0)
+        percentage_coverage = round(total_coverage / mask_area * 100, 1)
+        percentage_coverage.columns = ['Percentage_coverage']
+        if write:
+            percentage_coverage.to_csv(write_path)
+        return percentage_coverage
+    else:
+        total_coverage.columns = ['Total_coverage']
+        if write:
+            total_coverage.to_csv(write_path)
+        return total_coverage
+
+
+def count_soil_uses(LibraryFile_path: str, as_percentage: bool = False, write_path=None):
+    """Count how many mapped soil columns contain each soil."""
+    lib_lines = read_library_file(LibraryFile_path)
+
+    # Find the soil-column map.
+    map_path = None
+    for line in lib_lines:
+        if '<SoilMap>' in line:
+            map_path = extract_xml_parameter(line)
+            break
+
+    if map_path is None:
+        raise ValueError(f"No <SoilMap> entry found in {LibraryFile_path}")
+
+    soil_map, *_ = SHE_setup.read_ascii_raster(
+        os.path.join(os.path.dirname(LibraryFile_path), map_path),
+        data_type=int,
+        return_metadata=True,
+        replace_NA=False
+    )
+
+    # Count the mapped occurrences of each soil-column category.
+    categories, counts = np.unique(soil_map, return_counts=True)
+    category_counts = {
+        int(category): int(count)
+        for category, count in zip(categories, counts)
+        if int(category) != -9999
+    }
+
+    # Each soil layer receives the count of its parent column category.
+    detail_df = extract_xml_chunk(LibraryFile_path, 'SoilDetail')
+    detail_df['Column Category'] = pd.to_numeric(
+        detail_df['Column Category'].str.strip()
+    ).astype(int)
+    detail_df['Soil Number'] = pd.to_numeric(
+        detail_df['Soil Number'].str.strip()
+    ).astype(int)
+    detail_df['Count'] = detail_df['Column Category'].map(
+        lambda category: category_counts.get(category, 0)
+    )
+
+    # Include soils with zero coverage too, using SoilProperty as the soil list.
+    property_df = extract_xml_chunk(LibraryFile_path, 'SoilProperty')
+    soil_numbers = pd.to_numeric(
+        property_df['Soil Number'].str.strip()
+    ).astype(int)
+
+    total_coverage = (
+        detail_df.groupby('Soil Number')['Count']
+        .sum()
+        .reindex(soil_numbers, fill_value=0)
+        .to_frame(name='Total_coverage')
+    )
+    total_coverage.index.name = 'Soil Number'
+
+    # Check whether you need to write the data:
+    write = True if write_path is not None else False
+
+    if as_percentage:
+        total_coverage = total_coverage / total_coverage.sum()*100
+        total_coverage = total_coverage.round(1)
+        total_coverage.columns = ['Percentage_coverage']
+        if write:
+            total_coverage.to_csv(write_path)
+        return total_coverage
+    else:
+        total_coverage.columns = ['Total_coverage']
+        if write:
+            total_coverage.to_csv(write_path)
+        return total_coverage
+
+
+# def SwapDateFormat(DateString, year_first=True, sep_character='/'): # MOVED TO SHE_setup
 #     """
 #     DateString: Date with format "1985-01-01" will be returned as "01/01/1985" ad vise versa
 #     This could be combined with SwapDateFormat_list if you wanted.
@@ -170,7 +348,7 @@ def extract_xml_parameter(xml_line):
 
 
 '''
-def SwapDateFormat(DateString, year_first=True, sep_character='/'):  # Moved to PSF
+def SwapDateFormat(DateString, year_first=True, sep_character='/'):  # Moved to SHE_visualise
     """
     Function to swap date format between "dd-mm-yyyy" and "yyyy-mm-dd" (or with '/' instead of '-')
 
@@ -202,7 +380,7 @@ def SwapDateFormat(DateString, year_first=True, sep_character='/'):  # Moved to 
     return date_obj.strftime(output_format)
 
 
-def to_date(date): # Moved to PSF
+def to_date(date): # Moved to SHE_visualise
     """
     Converts a date string into a datetime object.
     :param date: A string of a date - can me year first or last. Seperator can be '-' or '-'.
@@ -221,6 +399,7 @@ def get_rundata_name_from_LibraryFile(library_path):
     run_name = f'rundata_{sim_name}.txt'
     return run_name
 '''
+
 
 def delay_simulation_start(library_path, start_date, buffer_days=0):
     """
@@ -246,21 +425,19 @@ def delay_simulation_start(library_path, start_date, buffer_days=0):
     met_inputs = list(set([extract_xml_parameter(met_input) for met_input in met_inputs]))  # (Remove duplicates)
 
     # Get the original simulation start date from the library file:
-    d1 = psf.to_date(psf.get_library_date(library_path))
-    d2 = psf.to_date(start_date)
+    d1 = SHE_visualise.to_date(SHE_visualise.get_library_date(library_path))
+    d2 = SHE_visualise.to_date(start_date)
     # Get the difference between the two dates:
     # If the desired start if after the pre-set start then run through the met data, read it, crop it, and write it:
     d_diff = (d2 - d1).days - buffer_days
-    # TODO - add another factor above that relates to the size of the catchment as it might not be worth cropping.
     if d_diff > 0:
         # print('FIXING by ', d_diff)
 
         for met_input in met_inputs:
-            # print("met_input: ", met_input)
 
             # Method 1 (quicker):
             met_path = os.path.join(os.path.split(library_path)[0], met_input)
-            temp_path = os.path.join(os.path.split(library_path)[0], 'new.csv')
+            temp_path = os.path.join(os.path.split(library_path)[0], f'new_{np.random.randint(100000)}.csv')
             with open(met_path, "r") as fin, open(temp_path, "w") as fout:
                 header = next(fin)  # Save the first line (header)
                 fout.write(header)  # Write it to output
@@ -277,8 +454,8 @@ def delay_simulation_start(library_path, start_date, buffer_days=0):
             # end = time.time()
             # print(end - start)
 
-        # print(f'setting library start date: {psf.SwapDateFormat(start_date)}, {library_path}')
-        set_library_date(library_path, start_date, start=True)
+        # print(f'Setting library start date: {SHE_setup.SwapDateFormat(start_date)}, {library_path}')
+        SHE_setup.set_library_date(library_path, start_date, start=True)
 
 
 # --- CALCULATE OBJECTIVE FUNCTIONS ---
@@ -295,18 +472,17 @@ def min_max_normalise_levels_on_other(series, series_to_normalise_against):
 # --- EDIT INPUT AND LIBRARY FILES ---
 def copy_library_inputs(
         library_filepath, new_folder,
-        required_files=["<DEMMeanFileName>", "<DEMminFileName>", "<MaskFileName>", 
-                        "<VegMap>", "<SoilMap>", "<LakeMap>", 
-                        "<PrecipMap>", "<PeMap>", "<PrecipitationTimeSeriesData>", 
-                        "<EvaporationTimeSeriesData>", "<MaxTempTimeSeriesData>"],
-                        copy_library=True):
+        required_files=["<DEMMeanFileName>", "<DEMminFileName>", "<MaskFileName>",
+                        "<VegMap>", "<SoilMap>", "<LakeMap>",
+                        "<PrecipMap>", "<PeMap>", "<PrecipitationTimeSeriesData>",
+                        "<EvaporationTimeSeriesData>", "<MaxTempTimeSeriesData>", "<MinTempTimeSeriesData>"],
+        copy_library=True):
     """
     Copy the library file and all the required files to a new folder.
     :param: library_filepath: Path to the library file to copy from.
     :param: new_folder: Path to the new folder to copy to.
     :param: required_files: List of strings to search for in the library file to identify required files.
     """
-
 
     # Load in the library file and add relevant lines to a list:
     library_lines = []
@@ -327,31 +503,33 @@ def copy_library_inputs(
     for file in library_lines:
         file_name = file.split(">")[1].split("<")[0]
         shutil.copyfile(os.path.join(old_folder, file_name), os.path.join(new_folder, file_name))
-        
-
-def edit_xml_variable(filepath, variable, value):
-    # Read file in read mode 'r'
-    with open(filepath, 'r') as file:
-        lines = file.readlines()
-
-    # Run through the contents and overwrite the relevant line with the new content, else write the existing line:
-    with open(filepath, 'w') as file:
-        for line in lines:
-            if line.startswith(f"<{variable}>"):
-                file.writelines(f"<{variable}>{value}</{variable}>\n")
-            else:
-                file.writelines(line)
 
 
-def set_library_date(library_path, date, start):
-    # date: str - "dd/mm/yyyy"
-    # start: True or False depending on whether you want to edit the start or the end date
-    date = psf.SwapDateFormat(date, year_first=False, sep_character='/')
-    values = date.split("/")
-    prefix = "Start" if start else "End"
-    edit_xml_variable(filepath=library_path, variable=prefix + "Day", value=values[0])
-    edit_xml_variable(filepath=library_path, variable=prefix + "Month", value=values[1])
-    edit_xml_variable(filepath=library_path, variable=prefix + "Year", value=values[2])
+# def edit_xml_variable(filepath, variable, value):
+# # MOVED TO FUNCTIONS_MODEL_SET_UP
+#     # Read file in read mode 'r'
+#     with open(filepath, 'r') as file:
+#         lines = file.readlines()
+
+#     # Run through the contents and overwrite the relevant line with the new content, else write the existing line:
+#     with open(filepath, 'w') as file:
+#         for line in lines:
+#             if line.startswith(f"<{variable}>"):
+#                 file.writelines(f"<{variable}>{value}</{variable}>\n")
+#             else:
+#                 file.writelines(line)
+
+
+# def set_library_date(library_path, date, start):
+# MOVED TO FUNCTIONS_MODEL_SET_UP
+#     # date: str - "dd/mm/yyyy"
+#     # start: True or False depending on whether you want to edit the start or the end date
+#     date = SHE_setup.SwapDateFormat(date, year_first=False, sep_character='/')
+#     values = date.split("/")
+#     prefix = "Start" if start else "End"
+#     edit_xml_variable(filepath=library_path, variable=prefix + "Day", value=values[0])
+#     edit_xml_variable(filepath=library_path, variable=prefix + "Month", value=values[1])
+#     edit_xml_variable(filepath=library_path, variable=prefix + "Year", value=values[2])
 
 
 def edit_xml_line(filepath, oldline, newline):
@@ -544,12 +722,13 @@ def add_groundwater_output_to_rundata(element_numbers, groundwater_points_filepa
             file.write(f"{element_numbers}\n")
 
     # 2. Create the link in the rundata.txt
-    msf.edit_RunData_line(rundata_filepath, 51, 'Reservoir-outlet', ' ')  # You need to add this, but it is empty.
-    msf.edit_RunData_line(rundata_filepath, 52, 'Water Table points', os.path.basename(groundwater_points_filepath))
+    SHE_setup.edit_RunData_line(rundata_filepath, 51, 'Reservoir-outlet', ' ')  # You need to add this, but it is empty.
+    SHE_setup.edit_RunData_line(rundata_filepath, 52, 'Water Table points',
+                                os.path.basename(groundwater_points_filepath))
     #
-    # msf.edit_RunData_line(rundata_filepath=rundata_filepath, element_number=51,
+    # SHE_setup.edit_RunData_line(rundata_filepath=rundata_filepath, element_number=51,
     #                   entry=' ', element_text='Reservoir-outlet')
-    # msf.edit_RunData_line(rundata_filepath=rundata_filepath, element_number=52,
+    # SHE_setup.edit_RunData_line(rundata_filepath=rundata_filepath, element_number=52,
     #                   entry=os.path.basename(groundwater_points_filepath), element_text='Water Table points')
 
 
@@ -560,7 +739,7 @@ def SwapDateFormat_list(dates: list):
     dates: a list of dates to be converted into yyyy/mm/dd format
     Essentially the only difference between this and SwapDateFormat is that this is on a list...
     """
-    return [psf.SwapDateFormat(date, True, '/') for date in dates]
+    return [SHE_setup.SwapDateFormat(date, True, '/') for date in dates]
 
 
 def bfb_scrape_catchment_grid(vsd_filepath):
@@ -727,7 +906,6 @@ def modify_vsd_grid(grid_lines, matching_categories, active_cell_value):
 
     tab_format = True if (len(grid_lines[1][7:]) - len(grid_lines[1][7:].replace(' ', ''))) > 7 else False
 
-
     for line in grid_lines:
         new_grid_data = ""
 
@@ -886,13 +1064,14 @@ def bfb_add_SHETRAN_baseflow_boundary(vsdfilepath, bfbfilepath, bfb_times, bfb_v
     """
 
     bfb_add_VS11_flowboundary(vsd_filepath=vsdfilepath)
-    grid1s = bfb_create_baseflow_grid(baseflow_soils, vsdfilepath, '1')  # bfb_scrape_catchment_grid(vsd_filepath=vsdfilepath)
+    grid1s = bfb_create_baseflow_grid(baseflow_soils, vsdfilepath,
+                                      '1')  # bfb_scrape_catchment_grid(vsd_filepath=vsdfilepath)
     grid6s = bfb_create_baseflow_grid(baseflow_soils, vsdfilepath, '6')
     bfb_append_vs_frames(vsd_filepath=vsdfilepath, grid_1s=grid1s, grid_6s=grid6s)
     bfb_create_input_bfb(bfb_filepath=bfbfilepath, times=bfb_times, values=bfb_values)
-    msf.edit_RunData_line(rundata_filepath=rundatafilepath, element_number=35,
-                          description='column base flow boundary condition (BFB)',
-                          filename=os.path.split(bfbfilepath)[-1])
+    SHE_setup.edit_RunData_line(rundata_filepath=rundatafilepath, element_number=35,
+                                description='column base flow boundary condition (BFB)',
+                                filename=os.path.split(bfbfilepath)[-1])
 
 
 def mmPERday_to_cumecs(value):
@@ -1015,8 +1194,7 @@ def read_multiple_tables_from_csv(file_path, table_start_indicator='>'):
     return tables, lines
 
 
-
-def set_parameter_step_and_log(lo_float, up_float):
+def set_parameter_step_and_log(lo_float, up_float, linear_steps=10):
     """
     This will decide what step the parameter generator should use.
     if the lower bound is below 1 and the upper bound is >= 100 times larger, then it will be a logarithmic step,
@@ -1043,7 +1221,7 @@ def set_parameter_step_and_log(lo_float, up_float):
         # You can use more steps, but bare in mind that the number of combinations is number_of_steps^number_or_parameters.
         else:
             # e.g. -5-5, 0-50, 5-25, 0.1-0.6
-            m_step = round((up_float - lo_float) / 10, 4)
+            m_step = round((up_float - lo_float) / linear_steps, 4)
             m_log = False
 
     return m_step, m_log
@@ -1056,12 +1234,13 @@ def set_trial_parameters(name, lower, upper, original_value, trial, method_step=
     # If the inputs are still strings, then they are text, and not optimised, so return as is:
     if type(upper) == str:
         param = upper
-    # Else find a suitable value:
+    # If they are -9999 values in the optimisation_parameter csv then return original value:
     elif (abs(upper) == 9999) or (abs(lower) == 9999):
         param = original_value
     # Or if they are the same, then just return the upper value:
     elif upper == lower:
         param = upper
+    # Else, find a suitable sample parameters based on linear/log and step:
     else:
         param = round(trial.suggest_float(name, lower, upper, step=method_step, log=method_log), 4)
 
@@ -1094,21 +1273,24 @@ def build_parameter_optimisation_file(library_file_path):
         file.write(
             '>CALIBRATION DATA,Path,File Name,Calibration Element Number,Calibration_Start_Date,Calibration_End_Date,Validation_Start_Date,Validation_End_Date,GW_Datum_Adjuster,Notes\n')
         file.write('Flow Data,./,,NA,,,,,NA,-\n')
-        file.write('Level Data,./,,,,,NA,NA,0,-\n')
+        file.write('Level Data,./,,,,,NA,NA,0,Leave "File Name" "Calibration Element Number" "Calibration_Start_Date" and "Calibration_End_Date" empty if not using groundwater levels.\n')
 
         # Soils
         file.write(
             '>SOIL OPTIMISATION ---,Upper or Lower Bound,Soil Number,Soil Type,Saturated Water Content,Residual Water Content,Saturated Conductivity (m/day),vanGenuchten- alpha (cm-1),vanGenuchten-n,Notes\n')
         soils = [line for line in library_file_text if line.startswith(f'<SoilProperty>')]
         for soil in soils:
-            soil_parts = re.sub(r'SoilProperty|[<>/\n ]', '', soil).split(',')
-            if 'Soil' in soil_parts[0]:
+            # Split the string to seperate any notes from the library file:
+            soil_split = soil.strip().split('</SoilProperty>')
+            # Format the note so that it doesn't have any commas or tags, or set as a dash if there isn't a note:
+            note = soil_split[1].replace(",", "").replace("#--", "").replace("--#", "").replace("<!--", "").replace(
+                "-->", "").strip() if len(soil_split[1]) > 0 else "-"
+            # Add the note to the soil text and then write them to the file:
+            soil_text = f'{soil_split[0].replace("<SoilProperty>", "")},{note}\n'
+            if 'Soil' in soil_text:
                 continue
             else:
-                file.write(
-                    f"<SoilProperty>,Upper,{soil_parts[0]},{soil_parts[1]},{soil_parts[2]},{soil_parts[3]},{soil_parts[4]},{soil_parts[5]},{soil_parts[6]},-\n")
-                file.write(
-                    f"<SoilProperty>,Lower,{soil_parts[0]},{soil_parts[1]},{soil_parts[2]},{soil_parts[3]},{soil_parts[4]},{soil_parts[5]},{soil_parts[6]},-\n")
+                file.write(f"<SoilProperty>,Upper,{soil_text}<SoilProperty>,Lower,{soil_text}")
 
         # Vegetation
         file.write(
@@ -1201,22 +1383,43 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     """
     This function sets up the trial simulation, samples new soil and vegetation parameters, runs the simulation,
     and then returns the objective function values for the trial.
+
+    Failed trials are scored as:
+    - NSE: -10
+    - KGE: -1
+    - RMSE: 20 (always positive as simulation tries to minimise the absolute RMSE)
+    - Pearson's: 0 (Unlikely to be set up correctly so do not use yet)
+
     :param trial: The optuna trial object.
-    :param Uncalibrated_Simulation_Folder: The folder containing the uncalibrated simulation files (simulations will be run in subdirectories).
+    :param Uncalibrated_Simulation_Folder: The folder containing the uncalibrated simulation files (simulations
+                will be run in subdirectories).
     :param Uncalibrated_LibraryFile_Name: The name of the uncalibrated library file.
     :param simulation_name: The name of the simulation. 
-    :param Optimisation_Parameter_Tables: Parameters values loaded from the optimisation parameters CSV file using read_multiple_tables_from_csv.
+    :param Optimisation_Parameter_Tables: Parameters values loaded from the optimisation parameters CSV file
+                using read_multiple_tables_from_csv.
     :param Optimisation_output_folder: The folder where the optimisation output files will be saved.
     :param Optimisation_Tracker_path: The path to the optimisation tracker file.
-    :param obj_function_results: A list of the objective functions to be used in the calibration. These must match those in the CSV.
+    :param obj_function_results: A list of the objective functions to be used in the calibration.
+                These must match those in the CSV.
     :param software: The software folder (e.g., 'C:/SHETRAN_snow_4.5.2/').
-    :param Optimisation_simulation_start_date: The start date of the optimisation simulation. If None, it will be set to the start date of the uncalibrated library file. TODO - Specify date format.
+    :param Optimisation_simulation_start_date: dd-mm-yyyy/None. The start date of the optimisation simulation.
+                If None, it will be set to the start date of the uncalibrated library file.
     :param blade: If True, the simulation will be run in parallel on a Blade server.
     :param print_timestep: Whether to print the timestep during the simulation, this can be helpful for error checking.
-    :param run_as_test: If True, the simulation will not be setup but not run, and the objective function values will be returned as zeros.
+    :param run_as_test: If True, the simulation will not be setup but not run, and the objective function values will
+                be returned as zeros.
     :param keep_simulation: Set to True if you want to keep the simulation folder for troubleshooting.
     :return: A list of the objective function values for the trial.
+
+    TODO - check whether date formats can be simplified so that they're not being switched around as much.
     """
+
+    # Set the bounds for bad objective values so that these can be used as the return values for failed simulations:
+    NSE_lim = -10
+    KGE_lim = -1
+    RMSE_lim = 20  # 20  # Always positive as RMSE returns the absolute (positive value) to minimise.
+    PSC_lim = 0  # TODO - Think about whether this should be 0 or -1.
+    Objective_function_limits = NSE_lim, KGE_lim, NSE_lim, KGE_lim, RMSE_lim, PSC_lim, KGE_lim
 
     # --- LOAD IN THE RECORDED RIVER FLOW DATA ---
     data_params = find_table_from_list(Optimisation_Parameter_Tables, 'Data')
@@ -1224,7 +1427,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     flow_file_path = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'Path'].values[0]
     flow_file_name = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'File Name'].values[0]
     flow_file_path = flow_file_path if len(flow_file_path) > 2 else Uncalibrated_Simulation_Folder
-    target_flow = psf.load_discharge(os.path.join(flow_file_path, flow_file_name))
+    target_flow = SHE_visualise.load_discharge(os.path.join(flow_file_path, flow_file_name))
 
     # Load in the calibration/validation dates to use in the calibration:
     Date_Flow_Cal_Start = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'Calibration_Start_Date'].values[0]
@@ -1245,7 +1448,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         # load in the groundwater timeseries:
         level_file_path = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Path'].values[0]
         level_file_path = level_file_path if len(level_file_path) > 2 else Uncalibrated_Simulation_Folder
-        target_level = psf.load_recorded_groundwater_level(os.path.join(level_file_path, level_file_name))
+        target_level = SHE_visualise.load_recorded_groundwater_level(os.path.join(level_file_path, level_file_name))
 
         # If the recorded groundwater data is a level (above datnum), convert it to a depth using the value from csv:
         if float(GW_datum_adjuster) != 0:
@@ -1283,16 +1486,15 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
 
     # If the optimisation simulation start date is not specified, then use the start date of the uncalibrated library file:
     if Optimisation_simulation_start_date is None:
-        Optimisation_simulation_start_date = psf.SwapDateFormat(
-            psf.get_library_date(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name)),
+        Optimisation_simulation_start_date = SHE_setup.SwapDateFormat(
+            SHE_visualise.get_library_date(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name)),
             year_first=True, sep_character='-')
-    if psf.to_date(min_date) < psf.to_date(Optimisation_simulation_start_date):
+    if SHE_visualise.to_date(min_date) < SHE_visualise.to_date(Optimisation_simulation_start_date):
         print(
             '--- WARNING --- CALIBRATION PERIOD EARLIER THAN MODEL START DATE (Optimisation_simulation_start_date), setting Optimisation_simulation_start_date to the library file start date.')
-        Optimisation_simulation_start_date = psf.SwapDateFormat(
-            psf.get_library_date(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name)),
+        Optimisation_simulation_start_date = SHE_setup.SwapDateFormat(
+            SHE_visualise.get_library_date(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name)),
             year_first=True, sep_character='-')
-        
 
     # --- SET UP THE TRIAL SIMULATION ---
 
@@ -1327,7 +1529,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
 
     # Change the initial conditions to 10 (this is probably around halfway down the soil columns).
     #   The default is often 0, which can be a bit unstable or take longer for the groundwater to equilibrialise.
-    edit_xml_variable(new_library_file, 'InitialConditions', '10')
+    SHE_setup.edit_xml_variable(new_library_file, 'InitialConditions', '10')
 
     # Determine whether you are going to optimise level (obj functions or element no present) and/or flow:
     # edit_level = True if len(GW_element) > 0 else False
@@ -1352,7 +1554,9 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         #     continue
 
         # Extract the parameter details for the current group:
+        # print('HERE')
         parameter_table = find_table_from_list(Optimisation_Parameter_Tables, parameter_key)
+        # print('parameter_table:', parameter_table)
         # Get the name of the ID column:
         param_ID_column = details[0]
         # Get the name of the XML string that is used to identify the parameter (i.e. SoilProperty/VegetationDetail):
@@ -1373,8 +1577,10 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             # Get the original library file line:
             library_text_line = \
             [line for line in library_file_text if line.startswith(f'<{param_XMLname}>{parameter_ID},')][0]
+            # Remove any notes from the line (after the closing tag) so that these are not mixed up with parameters::
+            library_text_line_no_notes = library_text_line.split(f'</{param_XMLname}>')[0]
             # Extract the original parameter values:
-            library_text_values = re.sub(rf'{param_XMLname}|[<>/\n ]', '', library_text_line).split(',')
+            library_text_values = re.sub(rf'{param_XMLname}|[<>/\n ]', '', library_text_line_no_notes).split(',')
             # Sometimes there is a ',' in the library file before <\VegetationDetail> that cause empty values, remove these:
             library_text_values = [v for v in library_text_values if len(v) > 0]
             # Set up a new empty line:
@@ -1413,22 +1619,25 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
             edit_xml_line(filepath=new_library_file, oldline=library_text_line, newline=new_library_text_line)
 
     # Shorten the simulation to the relevant period for calibration:
-    original_model_end = psf.SwapDateFormat(psf.get_library_date(new_library_file, start=False), True, '-')
+    original_model_end = SHE_setup.SwapDateFormat(SHE_visualise.get_library_date(new_library_file, start=False), True,
+                                                  '-')
     # If running on the Blade, you can overwrite the duplicated met inputs and edit the model start time:
     if blade:
-        # if Optimisation_simulation_start_date > format_bfb_dates([psf.get_library_date(new_library_file)])[0]:
-        if psf.to_date(Optimisation_simulation_start_date) > psf.to_date(psf.get_library_date(new_library_file)):
+        # if Optimisation_simulation_start_date > format_bfb_dates([SHE_visualise.get_library_date(new_library_file)])[0]:
+        if SHE_visualise.to_date(Optimisation_simulation_start_date) > SHE_visualise.to_date(
+                SHE_visualise.get_library_date(new_library_file)):
             # print(f'Cropping model start to {Optimisation_simulation_start_date}')
             delay_simulation_start(new_library_file, Optimisation_simulation_start_date, buffer_days=0)
     # Change the simulation end date if this is beyond the final calibration/validation date:
-    if psf.to_date(original_model_end) > psf.to_date(max_date):
+    if SHE_visualise.to_date(original_model_end) > SHE_visualise.to_date(max_date):
         # print(f'Cropping model end to {max_date}')
-        set_library_date(new_library_file, max_date, start=False)
+        SHE_setup.set_library_date(new_library_file, max_date, start=False)
 
     # --- RUN SHETRAN PREPARE.EXE AND EDIT SHETRAN INPUT FILES ---
 
     # Set up the simulation by running SHETRAN prepare.exe:
-    subprocess.call([software + "shetran-prepare-snow.exe", new_library_file])
+    # subprocess.call([software + "shetran-prepare-snow.exe", new_library_file])
+    subprocess.call([software + "SHETRAN-Prepare.exe", new_library_file])
 
     # Edit the visualisation remove unnecessary outputs:
     # clear_level_outputs = not optimise_level
@@ -1441,7 +1650,8 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         add_groundwater_output_to_rundata(
             element_numbers=GW_element,
             groundwater_points_filepath=os.path.join(simulation_folder, 'input_GW_element_numbers.txt'),
-            rundata_filepath=os.path.join(simulation_folder, psf.get_rundata_name_from_LibraryFile(new_library_file)))
+            rundata_filepath=os.path.join(simulation_folder,
+                                          SHE_setup.get_rundata_name_from_LibraryFile(new_library_file)))
 
     # --- ADD BASEFLOW BOUNDARY ---
 
@@ -1478,51 +1688,53 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     #  --- RUN SHETRAN SIMULATION ---
 
     if run_as_test:  # Do not run the simulation, just give everything bad objective function values.
-        f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = -100, -100, -100, -100, -100, -100, -100
+        f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = Objective_function_limits
         # # Or a more complex method: # obj = random.randint(3, 9) # # Save Statistics: #
         # with open(Optimisation_Tracker_path, 'a') as file: #     file.write(f"{counter},{obj}\n")  # return obj
 
     else:
         os.chdir(software)  # For some reason SHETRAN often needs to be run from the software path!
-        successful_simulation = msf.run_SHETRAN_skip_pause(
-            exe_filepath='Shetran_20250423.exe',  # Shetran_20250423 will output a groundwater time series if asked.
+        successful_simulation = SHE_setup.run_SHETRAN_skip_pause(
+            exe_filepath='SHETRAN.exe',  # Shetran_20250423.exe will output a groundwater time series if asked.
             rundata_filepath=f"{simulation_folder}rundata_{simulation_name}.txt",
             print_timestep=print_timestep, force_continue=True)
 
         # --- GENERATE OBJECTIVE FUNCTION VALUES ---
         if successful_simulation:
 
-            f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = '-', '-', '-', '-', '-', '-', '-'
+            f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = ['-']*7
+
+            discharge_name = [f for f in os.listdir(simulation_folder) if '_discharge_sim_regulartimestep' in f][0]
 
             # --- RIVER FLOW
             if optimise_flow:
                 # Load in the simulated river flow and calculate statistics:
-                sim_flow = psf.load_shetran_discharge(
-                    f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
-                    simulation_start_date=psf.SwapDateFormat(Optimisation_simulation_start_date,
-                                                         year_first=False, sep_character='/'))
+                sim_flow = SHE_visualise.load_shetran_discharge(
+                    os.path.join(simulation_folder, discharge_name),
+                    simulation_start_date=SHE_setup.SwapDateFormat(
+                        Optimisation_simulation_start_date, year_first=False, sep_character='/'),
+                    outlet_only=True)
 
-                pcal = psf.obj_functions(recorded_timeseries=target_flow, simulated_timeseries=sim_flow,
-                                         period=[Date_Flow_Cal_Start, Date_Flow_Cal_End], return_flows=True)
+                pcal = SHE_visualise.obj_functions(recorded_timeseries=target_flow, simulated_timeseries=sim_flow,
+                                                   period=[Date_Flow_Cal_Start, Date_Flow_Cal_End], return_flows=True)
                 f_NSE_cal = pcal['NSE'][0]
                 f_KGE_cal = pcal["KGE"][0]
 
-                pval = psf.obj_functions(recorded_timeseries=target_flow, simulated_timeseries=sim_flow,
-                                         period=[Date_Flow_Val_Start, Date_Flow_Val_End])
+                pval = SHE_visualise.obj_functions(recorded_timeseries=target_flow, simulated_timeseries=sim_flow,
+                                                   period=[Date_Flow_Val_Start, Date_Flow_Val_End])
                 f_NSE_val = pval['NSE'][0]
                 f_KGE_val = pval["KGE"][0]
 
-                # TROUBLESHOOTING: sometimes it is useful to print the flows to check against what you expect:
-                # pcal['Flows'].to_csv(f'C:/BenSmith/AnglianWater/Optimisation_Runs/flows_{counter}.csv')
-
+                # # TROUBLESHOOTING: sometimes it is useful to print the flows to check against what you expect:
+                # pcal['Flows'].to_csv(f'S:/00 - Catchment Setups/Ben/Testing New SHETRAN/18003/flows_{counter}.csv')
 
             # --- GROUNDWATER LEVEL - Calculate if possible, only use is desired.
-            # If all of the components are there to do a GW comparison then do this:
+            # If the components are there to do a GW comparison then do this:
             if (len(level_file_name) > 0) and (len(GW_element) > 0) and (len(Date_Level_Cal_Start) > 0) and (
                     len(Date_Level_Cal_End) > 0):
 
                 # Load in the SHETRAN generated groundwater level output (from watertable element):
-                gwl = psf.load_shetran_regular_groundater_level(
+                gwl = SHE_visualise.load_shetran_regular_groundater_level(
                     f'{simulation_folder}output_WaterTable_Element{GW_element}.txt',
                     st=Optimisation_simulation_start_date)
 
@@ -1530,9 +1742,10 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
 
                 # Method 1 - raw datasets
                 return_merged_gw_levels = True
-                Level_obj = psf.obj_functions(recorded_timeseries=target_level, simulated_timeseries=gwl,
-                                              period=[Date_Level_Cal_Start, Date_Level_Cal_End],
-                                              return_flows=return_merged_gw_levels)
+                Level_obj = SHE_visualise.obj_functions(
+                    recorded_timeseries=target_level, simulated_timeseries=gwl,
+                    period=[Date_Level_Cal_Start, Date_Level_Cal_End],
+                    return_flows=return_merged_gw_levels)
 
                 # # Method 2 - normalised against themselves:
                 # Level_obj = obj_functions(recorded_discharge=min_max_normalise_levels(target_level.loc[d1:d2]),
@@ -1546,7 +1759,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                 #     period=[d1, d2], return_flows=True)
 
                 RMSE = Level_obj["RMSE"][0]
-                PSC = -999  # Level_obj['Pearsonsr'][0]
+                PSC = Level_obj['PearsonsR']
                 l_KGE_cal = Level_obj['KGE'][0]
 
                 # If desired, save a csv of the merged (recorded/simulated) groundwater levels:
@@ -1556,7 +1769,26 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                                      f'{simulation_name}_Merged_GW_levels_No{str(counter)}.csv'))
 
         else:
-            f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = -100, -100, -100, -100, -100, -100, -100
+            f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = \
+                NSE_lim, KGE_lim, NSE_lim, KGE_lim, RMSE_lim, PSC_lim, KGE_lim  # Objective_function_limits
+
+        # Limit all outputs to the limits of failed simulations:
+        limit = True
+
+        if limit:
+            f_NSE_cal = '-' if f_NSE_cal == '-' else max(f_NSE_cal, NSE_lim)
+            f_KGE_cal = '-' if f_KGE_cal == '-' else max(f_KGE_cal, KGE_lim)
+            f_NSE_val = '-' if f_NSE_val == '-' else max(f_NSE_val, NSE_lim)
+            f_KGE_val = '-' if f_KGE_val == '-' else max(f_KGE_val, KGE_lim)
+            RMSE = '-' if RMSE == '-' else min(RMSE, RMSE_lim)
+            PSC = '-' if PSC == '-' else max(PSC, PSC_lim)
+            l_KGE_cal = '-' if l_KGE_cal == '-' else max(l_KGE_cal, KGE_lim)
+
+        normalise_RMSE = True
+        if normalise_RMSE:
+            RMSE = '-' if RMSE == '-' else RMSE / 75
+            # TODO: 75 IS TO NORMALISE RMSE TO THE SIMULATION DEPTH (IN THIS EXAMPLE IT WAS 75M DEEP).
+            #  CHANGE THIS TO MATCH A DEPTH FROM THE LIBRARY FILE.
 
         obj_out = f'{f_NSE_cal},{f_KGE_cal},{f_NSE_val},{f_KGE_val},{RMSE},{PSC},{l_KGE_cal}'
 
@@ -1564,14 +1796,19 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
 
         # Save Library File, Discharge, and Groundwater Level Files:
         shutil.copy2(new_library_file, os.path.join(Optimisation_output_folder, temporary_LibraryFile_name))
-        shutil.copy2(f"{simulation_folder}output_{simulation_name}_discharge_sim_regulartimestep.txt",
-                     os.path.join(Optimisation_output_folder,
-                                  f'output_{simulation_name}_discharge_sim_regulartimestep_No{counter}.txt'))
+
+        # If not already named, get a discharge file if one exists:
+        discharge_name = [f for f in os.listdir(simulation_folder) if '_discharge_sim_regulartimestep' in f]
+        if len(discharge_name) > 0:
+            shutil.copy2(os.path.join(simulation_folder, discharge_name[0]),
+                         os.path.join(Optimisation_output_folder,
+                                      f'output_{simulation_name}_discharge_sim_regulartimestep_No{counter}.csv'))
+
         # If it exists, copy the groundwater level output file:
         if os.path.isfile(f'{simulation_folder}output_WaterTable_Element{GW_element}.txt'):
             shutil.copy2(f'{simulation_folder}output_WaterTable_Element{GW_element}.txt',
                          os.path.join(Optimisation_output_folder,
-                                      f'output_{simulation_name}_GWlevel_sim_regulartimestep_No{counter}.txt'))
+                                      f'output_{simulation_name}_GWlevel_sim_regulartimestep_No{counter}.csv'))
 
         # Save Statistics:
         with open(Optimisation_Tracker_path, 'a') as file:
@@ -1589,6 +1826,7 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     # THIS LIST MUST MATCH THE ORDER IN THE CSV OPTIMISATION PARAMETERS AS THIS IS USED IN build_optimisation_report.
     obj_function_outputs = []
     for obj in obj_function_results:
+        # TODO - test this lower limitting method and edit the lines above to make sure these values are being added to the reports.
         if 'flow_nse' in obj.lower():
             obj_function_outputs.append(f_NSE_cal)
         if 'flow_kge' in obj.lower():
@@ -1605,8 +1843,505 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     return obj_function_outputs
 
 
+def Optimise_Group_SHETRAN_MultiObjective(
+        trial: optuna.Trial,
+        Uncalibrated_Simulation_Folder,
+        Uncalibrated_LibraryFile_Name,
+        simulation_names: list,
+        Optimisation_Parameter_Tables,
+        Optimisation_output_folder,
+        Optimisation_Tracker_path,
+        obj_function_results,
+        software,
+        Optimisation_simulation_start_date=None,
+        blade=False,
+        print_timestep=False,
+        run_as_test=False,
+        keep_simulation=False):  # , optimise_level=False, optimise_flow=True):
+    """
+    Runs an optimisation on a set of catchments. The same parameters are used accross the group (so all will have the same).
+    The trial performance will be calculated as the mean performance across the group.
+    Parameter values will be taken from a group parameter file (in the parent folder of the simulations).
+    Calibration/validation dates will be taken from individual catchment parameter files.
+    It is important that the numbering of the parameters is consistent across all catchments as it is these (not the parameter name)
+    that controles the asignment of parameter values.
+
+    Failed trials are scored as:
+    - NSE: -10
+    - KGE: -1
+    - RMSE: 20 (always positive as simulation tries to minimise the absolute RMSE)
+    - Pearson's: 0
+
+    This function sets up the trial simulation, samples new soil and vegetation parameters, runs the simulation,
+    and then returns the objective function values for the trial.
+    :param trial: The optuna trial object.
+    :param Uncalibrated_Simulation_Folder: The folder containing the uncalibrated simulation files (simulations
+                will be run in subdirectories).
+    :param Uncalibrated_LibraryFile_Name: The name of the uncalibrated library file, leave as None until removed.
+    :param simulation_name: The names of the simulations in the group. Should be a list of catchments with the same parent folder 
+    :param Optimisation_Parameter_Tables: Parameters values loaded from the optimisation parameters CSV file
+                using read_multiple_tables_from_csv. Should contain parameters for every optimisation parameter in the group
+    :param Optimisation_output_folder: The folder where the optimisation output files will be saved.
+    :param Optimisation_Tracker_path: The path to the optimisation tracker file.
+    :param obj_function_results: A list of the objective functions to be used in the calibration.
+                These must match those in the CSV.
+    :param software: The software folder (e.g., 'C:/SHETRAN_snow_4.5.2/').
+    :param Optimisation_simulation_start_date: dd-mm-yyyy/None. The start date of the optimisation simulation.
+                If None, it will be set to the start date of the uncalibrated library file.
+    :param blade: If True, the simulation will be run in parallel on a Blade server.
+    :param print_timestep: Whether to print the timestep during the simulation, this can be helpful for error checking.
+    :param run_as_test: If True, the simulation will not be setup but not run, and the objective function values will
+                be returned as zeros.
+    :param keep_simulation: Set to True if you want to keep the simulation folder for troubleshooting.
+    :return: A list of the objective function values for the trial.
+    
+    TODO
+        - Check whether date formats can be simplified so that they're not being switched around as much.
+        - Consider adding the lower bound limiter from the single objective function.
+    """
+
+    # Set the bounds for bad objective values so that these can be used as the return values for failed simulations:
+    NSE_lim = -10
+    KGE_lim = -1
+    RMSE_lim = 75  # Always positive as RMSE returns the absolute (positive value) to minimise.
+    PSC_lim = -1
+    Objective_function_limits = NSE_lim, KGE_lim, NSE_lim, KGE_lim, RMSE_lim, PSC_lim, KGE_lim
+
+    Uncalibrated_LibraryFile_Name = None
+    obj_function_result_list = []
+
+    for simulation_name in simulation_names:
+
+        Uncalibrated_LibraryFile_Name = os.path.join(Uncalibrated_Simulation_Folder,
+                                                     f'{simulation_name}_LibraryFile.xml')
+
+        # --- LOAD IN THE RECORDED RIVER FLOW DATA ---
+        # GROUPdata_params = find_table_from_list(Optimisation_Parameter_Tables, 'Data')
+        tables_simulation, _ = read_multiple_tables_from_csv(
+            os.path.join(Uncalibrated_Simulation_Folder, f'{simulation_name}_Optimise_Parameters.csv'))
+        data_parameters = find_table_from_list(tables_simulation, 'Data')
+
+        # flow_file_path = data_parameters.loc[data_parameters.iloc[:, 0] == 'Flow Data', 'Path'].values[0]
+        # flow_file_path = flow_file_path if len(flow_file_path) > 2 else Uncalibrated_Simulation_Folder
+        flow_file_name = data_parameters.loc[data_parameters.iloc[:, 0] == 'Flow Data', 'File Name'].values[0]
+        target_flow = SHE_visualise.load_discharge(os.path.join(Uncalibrated_Simulation_Folder, flow_file_name))
+
+        # Load in the calibration/validation dates to use in the calibration:
+        Date_Flow_Cal_Start = \
+        data_parameters.loc[data_parameters.iloc[:, 0] == 'Flow Data', 'Calibration_Start_Date'].values[0]
+        Date_Flow_Cal_End = \
+        data_parameters.loc[data_parameters.iloc[:, 0] == 'Flow Data', 'Calibration_End_Date'].values[0]
+        Date_Flow_Val_Start = \
+        data_parameters.loc[data_parameters.iloc[:, 0] == 'Flow Data', 'Validation_Start_Date'].values[0]
+        Date_Flow_Val_End = \
+        data_parameters.loc[data_parameters.iloc[:, 0] == 'Flow Data', 'Validation_End_Date'].values[0]
+
+        # --- LOAD IN THE RECORDED GROUNDWATER LEVEL DATA ---
+        level_file_name = data_parameters.loc[data_parameters.iloc[:, 0] == 'Level Data', 'File Name'].values[0]
+        GW_element = \
+        data_parameters.loc[data_parameters.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]
+
+        # If the groundwater level calibration is being used then load in the rest of the relevant parameters:
+        if len(level_file_name) > 0:
+            # load in the element number to calibrate against:
+            # GW_element = data_parameters.loc[data_parameters.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]
+            GW_datum_adjuster = \
+            data_parameters.loc[data_parameters.iloc[:, 0] == 'Level Data', 'GW_Datum_Adjuster'].values[0]
+
+            # load in the groundwater timeseries:
+            level_file_path = data_parameters.loc[data_parameters.iloc[:, 0] == 'Level Data', 'Path'].values[0]
+            level_file_path = level_file_path if len(level_file_path) > 2 else Uncalibrated_Simulation_Folder
+            target_level = SHE_visualise.load_recorded_groundwater_level(os.path.join(level_file_path, level_file_name))
+
+            # If the recorded groundwater data is a level (above datnum), convert it to a depth using the value from csv:
+            if float(GW_datum_adjuster) != 0:
+                target_level.Level = float(GW_datum_adjuster) - target_level.Level
+
+            # Load in the calibration/validation dates:
+            Date_Level_Cal_Start = \
+            data_parameters.loc[data_parameters.iloc[:, 0] == 'Level Data', 'Calibration_Start_Date'].values[
+                0]
+            Date_Level_Cal_End = \
+            data_parameters.loc[data_parameters.iloc[:, 0] == 'Level Data', 'Calibration_End_Date'].values[0]
+        else:
+            Date_Level_Cal_Start = ''
+            Date_Level_Cal_End = ''
+
+        # --- LOAD IN THE BASEFLOW DATA TABLE ---
+        baseflow_table = find_table_from_list(Optimisation_Parameter_Tables, 'Base')
+        baseflow_soils = \
+        baseflow_table.loc[baseflow_table.iloc[:, 0] == 'Soil Numbers to Optimise', 'Soil_Numbers'].values[0]
+        baseflow_soils = [s.strip() for s in baseflow_soils.split(';') if s.strip()]
+
+        # # --- LOAD IN THE OBJECTIVE FUNCTION TABLE ---
+        # objective_params = find_table_from_list(Optimisation_Parameter_Tables, 'OBJECTIVE')
+        # obj_function_names, obj_function_direction = [], []
+        # for i in range(len(objective_params.iloc[:, 0])):
+        #     if 't' in objective_params.iloc[i, 1].lower():
+        #         obj_function_names.append(objective_params.iloc[i, 0])
+        #         obj_function_direction.append(objective_params.iloc[i, 2])
+
+        # --- CHECK DATES MAKE SENSE --- These will be used to crop the simulation (and specify calibration/validation periods)
+        # Get the earliest and latest dates - these will be used to crop the simulation around the optimisation period:
+        date_list = [d for d in [Date_Flow_Cal_Start, Date_Flow_Cal_End, Date_Flow_Val_Start,
+                                 Date_Flow_Val_End, Date_Level_Cal_Start, Date_Level_Cal_End] if
+                     len(d) == 10]  # Only incl. if provided
+        min_date = min(date_list)
+        max_date = max(date_list)
+
+        # If the optimisation simulation start date is not specified, then use the start date of the uncalibrated library file:
+        if Optimisation_simulation_start_date is None:
+            Optimisation_simulation_start_date = SHE_setup.SwapDateFormat(
+                SHE_visualise.get_library_date(
+                    os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name)),
+                year_first=True, sep_character='-')
+        if SHE_visualise.to_date(min_date) < SHE_visualise.to_date(Optimisation_simulation_start_date):
+            print(
+                '--- WARNING --- CALIBRATION PERIOD EARLIER THAN MODEL START DATE (Optimisation_simulation_start_date), setting Optimisation_simulation_start_date to the library file start date.')
+            Optimisation_simulation_start_date = SHE_setup.SwapDateFormat(
+                SHE_visualise.get_library_date(
+                    os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name)),
+                year_first=True, sep_character='-')
+
+        # --- SET UP THE TRIAL SIMULATION ---
+
+        # Set the trial number to 'counter' which we will use to track the simulation:
+        counter = trial.number
+
+        # If running on the Blade, set the optimiser to run in parallel:
+        if blade:
+            # Create a new folder to run the simulation in:
+            simulation_folder = os.path.join(Uncalibrated_Simulation_Folder, f"sim_{counter}_{simulation_name}/")
+            if os.path.exists(simulation_folder):
+                shutil.rmtree(simulation_folder)
+            os.makedirs(simulation_folder)
+
+            # Copy the library file and its linked inputs to the new folder:
+            copy_library_inputs(
+                library_filepath=os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name),
+                new_folder=simulation_folder)
+
+        # If we are not running in parallel on a Blade then run simulations in the input folder with sequential IDs:
+        else:
+            # Set the simulation folder to be the same as the folder containing the input model files:
+            simulation_folder = Uncalibrated_Simulation_Folder
+
+        # Read in the original library file text:
+        library_file_text = read_library_file(
+            os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name))
+
+        # Create a library file that will be used in this run of the optimisation:
+        temporary_LibraryFile_name = os.path.basename(Uncalibrated_LibraryFile_Name).split(".")[0] + "_No" + str(
+            counter) + ".xml"
+        new_library_file = os.path.join(simulation_folder, temporary_LibraryFile_name)
+        shutil.copy2(os.path.join(Uncalibrated_Simulation_Folder, Uncalibrated_LibraryFile_Name), new_library_file)
+
+        # Change the initial conditions to 10 (this is probably around halfway down the soil columns).
+        #   The default is often 0, which can be a bit unstable or take longer for the groundwater to equilibrialise.
+        SHE_setup.edit_xml_variable(new_library_file, 'InitialConditions', '10')
+
+        # Determine whether you are going to optimise level (obj functions or element no present) and/or flow:
+        # edit_level = True if len(GW_element) > 0 else False
+        optimise_level = True if len(
+            [True for y in [x.lower() for x in obj_function_results] if 'level' in y]) > 0 else False
+        optimise_flow = True if len(
+            [True for y in [x.lower() for x in obj_function_results] if 'flow' in y]) > 0 else False
+
+        # --- SAMPLE NEW SOIL & VEGETATION PARAMETERS ---
+        # Create a dictionary with strings that can be used for sub-setting the CSV tables and library file:
+        parameter_details = {
+            # parameter string that is common in CSV table names: [XML/csv parameter ID name, XML group name]
+            'Soil': ['Soil Number', 'SoilProperty'],
+            'Veg': ['Veg Type #', 'VegetationDetail']
+        }
+
+        # Loop through the parameter groups (soils/vegetation) and change the parameters accordingly
+        for parameter_key, details in parameter_details.items():
+
+            # # If only calibrating for groundwater, do not edit the vegetation parameters:
+            # (removed as I think we may want to calibrate the vegetation regardless)
+            # if (not optimise_flow) & optimise_level & (parameter_key == 'Veg'):
+            #     continue
+
+            # Extract the parameter details for the current group:
+            parameter_table = find_table_from_list(Optimisation_Parameter_Tables, parameter_key)
+            # Get the name of the ID column:
+            param_ID_column = details[0]
+            # Get the name of the XML string that is used to identify the parameter (i.e. SoilProperty/VegetationDetail):
+            param_XMLname = details[1]
+            # Get the CSV column that holds the parameter's ID number (e.g. Veg/Soil Type numbers):
+            param_ID_col = parameter_table[param_ID_column]
+            # Get the CSV column that says whether it is an upper or lower bound:
+            param_bounds = parameter_table['Upper or Lower Bound']
+
+            # Iterate through the parameters in the CSV file that require changing (SoilProperties or VegetationDetails) :
+            for parameter_ID in param_ID_col.unique():
+
+                # # Skip parameter if: optimising levels not flows &  soil is listed in .csv under 'Soil Numbers to Optimise'.
+                # Removed as I don't think this is needed.
+                # if (not optimise_flow) & optimise_level & (parameter_ID not in baseflow_soils):
+                #     continue
+
+                # Get the original library file line:
+                library_text_line = \
+                [line for line in library_file_text if line.startswith(f'<{param_XMLname}>{parameter_ID},')][0]
+                # Remove any notes from the line (after the closing tag) so that these are not mixed up with parameters::
+                library_text_line_no_notes = library_text_line.split(f'</{param_XMLname}>')[0]
+                # Extract the original parameter values:
+                library_text_values = re.sub(rf'{param_XMLname}|[<>/\n ]', '', library_text_line_no_notes).split(',')
+                # Sometimes there is a ',' in the library file before <\VegetationDetail> that cause empty values, remove these:
+                library_text_values = [v for v in library_text_values if len(v) > 0]
+                # Set up a new empty line:
+                new_library_text_line = ''
+                # Run through the parameters and swap them for new values if appropriate:
+                for p in range(len(library_text_values)):
+                    # Get the parameter column number:
+                    param_col = p + 2
+
+                    # Get the parameter bounds and determine the best method for choosing value:
+                    p_lo = parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Lower')].values[
+                        0, param_col]
+                    p_up = parameter_table[(param_ID_col == parameter_ID) & (param_bounds == 'Upper')].values[
+                        0, param_col]
+
+                    # Convert to floats
+                    low_float = convert_to_float(p_lo)
+                    high_float = convert_to_float(p_up)
+
+                    # Get values/settings for the method_step and method_log for setting the trial parameters:
+                    m_step, m_log = set_parameter_step_and_log(low_float, high_float)
+
+                    # Generate a new parameter (or keep the old one)
+                    parameter = set_trial_parameters(
+                        name=f"{parameter_table.columns[param_col].replace(' ', '_')}_{str(parameter_ID)}",
+                        lower=p_lo, upper=p_up, original_value=library_text_values[p],
+                        trial=trial, method_step=m_step, method_log=m_log)
+
+                    # Add the parameter to the new XML line we are building
+                    new_library_text_line = ','.join([new_library_text_line, parameter])
+
+                # Now that we have the parameter values, dd on the xml parameter group names:
+                new_library_text_line = f'<{param_XMLname}>{new_library_text_line}</{param_XMLname}>\n'
+                # Finally, remove unneeded decimals (so that the param_ID's match original):
+                new_library_text_line = new_library_text_line.replace('>,', '>').replace('.0,', ',')
+
+                # Swap the new line for the old line in the updated library file:
+                edit_xml_line(filepath=new_library_file, oldline=library_text_line, newline=new_library_text_line)
+
+        # Shorten the simulation to the relevant period for calibration:
+        original_model_end = SHE_setup.SwapDateFormat(SHE_visualise.get_library_date(new_library_file, start=False),
+                                                      True, '-')
+        # If running on the Blade, you can overwrite the duplicated met inputs and edit the model start time:
+        if blade:
+            # if Optimisation_simulation_start_date > format_bfb_dates([SHE_visualise.get_library_date(new_library_file)])[0]:
+            if SHE_visualise.to_date(Optimisation_simulation_start_date) > SHE_visualise.to_date(
+                    SHE_visualise.get_library_date(new_library_file)):
+                # print(f'Cropping model start to {Optimisation_simulation_start_date}')
+                delay_simulation_start(new_library_file, Optimisation_simulation_start_date, buffer_days=0)
+        # Change the simulation end date if this is beyond the final calibration/validation date:
+        if SHE_visualise.to_date(original_model_end) > SHE_visualise.to_date(max_date):
+            # print(f'Cropping model end to {max_date}')
+            SHE_setup.set_library_date(new_library_file, max_date, start=False)
+
+        # --- RUN SHETRAN PREPARE.EXE AND EDIT SHETRAN INPUT FILES ---
+
+        # Set up the simulation by running SHETRAN prepare.exe:
+        # subprocess.call([software + "shetran-prepare-snow.exe", new_library_file])
+        subprocess.call([software + "SHETRAN-Prepare.exe", new_library_file])
+
+        # Edit the visualisation remove unnecessary outputs:
+        # clear_level_outputs = not optimise_level
+        clean_visualisation_plan(
+            f"{simulation_folder}input_{simulation_name}_visualisation_plan.txt")  # clear_level=clear_level_outputs
+
+        # --- WRITE GROUNDWATER IF ELEMENT NUMBER IS GIVEN ---
+        # Set up a groundwater output to calibrate against or check/visualise (if level objective functions are false):
+        if len(GW_element) > 0:
+            add_groundwater_output_to_rundata(
+                element_numbers=GW_element,
+                groundwater_points_filepath=os.path.join(simulation_folder, 'input_GW_element_numbers.txt'),
+                rundata_filepath=os.path.join(simulation_folder,
+                                              SHE_setup.get_rundata_name_from_LibraryFile(new_library_file)))
+
+        # --- ADD BASEFLOW BOUNDARY ---
+
+        # Check whether 'baseflow_soils' (which contains a list of strings) contains all mumerical values:
+        if all(is_numerical_list(baseflow_soils)):
+
+            # Get the lower bound baseflow value:
+            bfb_lower = baseflow_table[baseflow_table['Upper or Lower Bound'] == 'Lower']['Flow (mm/day)'].values[0]
+
+            # If there is a base flow value provided that is not 0 or one of the 'blank' characters.
+            if (len(bfb_lower) > 0) and (bfb_lower not in ['-', '0', '-9999', '-999']):
+
+                # Create a baseflow parameter:
+                base_flow_parameter = set_trial_parameters(
+                    name="base_flow_boundary",  # mm/day, converted later to cumecs)
+                    lower=bfb_lower,
+                    upper=baseflow_table[baseflow_table['Upper or Lower Bound'] == 'Upper']['Flow (mm/day)'].values[0],
+                    original_value='0',
+                    trial=trial)
+
+                # Add the baseflow parameter to the simulation:s
+                # Troubleshooting: both dates must be yyyy/mm/dd.
+                if base_flow_parameter != 0:  # Changed from string to float as the value returned should be a float.
+                    bfb_add_SHETRAN_baseflow_boundary(
+                        vsdfilepath=f"{simulation_folder}input_{simulation_name}_vsd.txt",
+                        # frdfilepath=f"{simulation_folder}input_{simulation_name}_vsd.txt",
+                        bfbfilepath=f"{simulation_folder}input_{simulation_name}_bfb.txt",
+                        rundatafilepath=f"{simulation_folder}rundata_{simulation_name}.txt",
+                        bfb_times=[Optimisation_simulation_start_date, "2080/12/31"],  # Set flow period if desired.
+                        bfb_values=[mmPERday_to_cumecs(float(base_flow_parameter)),
+                                    mmPERday_to_cumecs(float(base_flow_parameter))],
+                        baseflow_soils=baseflow_soils)
+
+        #  --- RUN SHETRAN SIMULATION ---
+
+        if run_as_test:  # Do not run the simulation, just give everything bad objective function values.
+            f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = Objective_function_limits
+            # # Or a more complex method: # obj = random.randint(3, 9) # # Save Statistics: #
+            # with open(Optimisation_Tracker_path, 'a') as file: #     file.write(f"{counter},{obj}\n")  # return obj
+
+        else:
+            os.chdir(software)  # For some reason SHETRAN often needs to be run from the software path!
+            successful_simulation = SHE_setup.run_SHETRAN_skip_pause(
+                exe_filepath='Shetran_20250423.exe',  # Shetran_20250423 will output a groundwater time series if asked.
+                rundata_filepath=f"{simulation_folder}rundata_{simulation_name}.txt",
+                print_timestep=print_timestep, force_continue=True)
+
+            # --- GENERATE OBJECTIVE FUNCTION VALUES ---
+            if successful_simulation:
+
+                f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = ['-'] * 7
+
+                discharge_name = [f for f in os.listdir(simulation_folder) if '_discharge_sim_regulartimestep' in f][0]
+
+                # --- RIVER FLOW
+                if optimise_flow:
+                    # Load in the simulated river flow and calculate statistics:
+                    sim_flow = SHE_visualise.load_shetran_discharge(
+                        os.path.join(simulation_folder, discharge_name),
+                        simulation_start_date=SHE_setup.SwapDateFormat(
+                            Optimisation_simulation_start_date, year_first=False, sep_character='/'),
+                        outlet_only=True)
+
+                    pcal = SHE_visualise.obj_functions(recorded_timeseries=target_flow, simulated_timeseries=sim_flow,
+                                                       period=[Date_Flow_Cal_Start, Date_Flow_Cal_End],
+                                                       return_flows=True)
+
+                    f_NSE_cal = pcal['NSE'][0]
+                    f_KGE_cal = pcal["KGE"][0]
+
+                    pval = SHE_visualise.obj_functions(recorded_timeseries=target_flow, simulated_timeseries=sim_flow,
+                                                       period=[Date_Flow_Val_Start, Date_Flow_Val_End])
+                    f_NSE_val = pval['NSE'][0]
+                    f_KGE_val = pval["KGE"][0]
+
+                    # TROUBLESHOOTING: sometimes it is useful to print the flows to check against what you expect:
+                    # pcal['Flows'].to_csv(f'C:/BenSmith/AnglianWater/Optimisation_Runs/flows_{counter}.csv')
+
+                # --- GROUNDWATER LEVEL - Calculate if possible, only use is desired.
+                # If the components are there to do a GW comparison then do this:
+                if (len(level_file_name) > 0) and (len(GW_element) > 0) and (len(Date_Level_Cal_Start) > 0) and (
+                        len(Date_Level_Cal_End) > 0):
+
+                    # Load in the SHETRAN generated groundwater level output (from watertable element):
+                    gwl = SHE_visualise.load_shetran_regular_groundater_level(
+                        f'{simulation_folder}output_WaterTable_Element{GW_element}.txt',
+                        st=Optimisation_simulation_start_date)
+
+                    # Calculate the RMSE using the raw timeseries data:
+
+                    # Method 1 - raw datasets
+                    return_merged_gw_levels = True
+                    Level_obj = SHE_visualise.obj_functions(recorded_timeseries=target_level, simulated_timeseries=gwl,
+                                                            period=[Date_Level_Cal_Start, Date_Level_Cal_End],
+                                                            return_flows=return_merged_gw_levels)
+
+                    # # Method 2 - normalised against themselves:
+                    # Level_obj = obj_functions(recorded_discharge=min_max_normalise_levels(target_level.loc[d1:d2]),
+                    #                     simulated_discharge=min_max_normalise_levels(gwl.loc[d1:d2]),
+                    #                     period=[d1, d2], return_flows=True)
+
+                    # # Method 3 - normalised against the target flow:
+                    # Level_obj = obj_functions(
+                    #     recorded_discharge=min_max_normalise_levels(target_level.loc[d1:d2]),
+                    #     simulated_discharge=min_max_normalise_levels_on_other(gwl.loc[d1:d2], target_level.loc[d1:d2]),
+                    #     period=[d1, d2], return_flows=True)
+
+                    RMSE = Level_obj["RMSE"][0]
+                    PSC = Level_obj['PearsonsR']
+                    l_KGE_cal = Level_obj['KGE'][0]
+
+                    # If desired, save a csv of the merged (recorded/simulated) groundwater levels:
+                    if return_merged_gw_levels:
+                        Level_obj['Flows'].to_csv(
+                            os.path.join(Optimisation_output_folder,
+                                         f'{simulation_name}_Merged_GW_levels_No{str(counter)}.csv'))
+
+            else:
+                f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = -Objective_function_limits
+
+            obj_out = f'{f_NSE_cal},{f_KGE_cal},{f_NSE_val},{f_KGE_val},{RMSE},{PSC},{l_KGE_cal}'
+
+            # --- TIDY UP ---
+
+            # Save Library File, Discharge, and Groundwater Level Files:
+            shutil.copy2(new_library_file, os.path.join(Optimisation_output_folder, temporary_LibraryFile_name))
+            shutil.copy2(os.path.join(simulation_folder, discharge_name),
+                         os.path.join(Optimisation_output_folder,
+                                      f'output_{simulation_name}_discharge_sim_regulartimestep_No{counter}.txt'))
+            # If it exists, copy the groundwater level output file:
+            if os.path.isfile(f'{simulation_folder}output_WaterTable_Element{GW_element}.txt'):
+                shutil.copy2(f'{simulation_folder}output_WaterTable_Element{GW_element}.txt',
+                             os.path.join(Optimisation_output_folder,
+                                          f'output_{simulation_name}_GWlevel_sim_regulartimestep_No{counter}.txt'))
+
+            # Save Statistics:
+            with open(Optimisation_Tracker_path, 'a') as file:
+                file.write(f"{counter},{simulation_name},{obj_out}\n")
+
+            if not keep_simulation:
+                # Remove the simulation folder if running in parallel
+                if blade:
+                    shutil.rmtree(simulation_folder, ignore_errors=True)  # Errors ignored incase it is not empty.
+                # Remove the Library file from the simulation folder (needed if not on the blades):
+                elif os.path.isfile(new_library_file):
+                    os.remove(new_library_file)
+
+        # Return the required objective functions:
+        # THIS LIST MUST MATCH THE ORDER IN THE CSV OPTIMISATION PARAMETERS AS THIS IS USED IN build_optimisation_report.
+        obj_function_outputs = []
+        for obj in obj_function_results:
+            if 'flow_nse' in obj.lower():
+                obj_function_outputs.append(f_NSE_cal)
+            if 'flow_kge' in obj.lower():
+                obj_function_outputs.append(f_KGE_cal)
+            if 'rmse' in obj.lower():
+                obj_function_outputs.append(RMSE)
+            if 'pear' in obj.lower():
+                obj_function_outputs.append(PSC)
+            if 'level_kge' in obj.lower():
+                obj_function_outputs.append(l_KGE_cal)
+            if len(obj_function_outputs) == 0:
+                obj_function_outputs = 'ERROR, no parameters to optimise, change ">OBJECTIVE FUNCTIONS ---"'
+
+        # Add the objective functions to a list of lists:
+        obj_function_result_list.append(obj_function_outputs)
+
+    # Now that the catchments have been run and analysed, take the mean output:
+    obj_function_result_mean = [np.array(x) for x in obj_function_result_list]
+    obj_function_result_mean = [np.mean(k) for k in zip(*obj_function_result_mean)]
+
+    # print('obj_function_result_mean:', obj_function_result_mean)
+    # print('type:', type(obj_function_result_mean))
+
+    return round(obj_function_result_mean[0], 2)
+
+
 # Create a function that loads in the Optimisation Report.csv file and assesses the correlation between parameters and performance.
-def parameter_sensitivity(optimisation_report_path, sensitivity_output_path=None, output_at_input=False, performance_threshold=0):
+def parameter_sensitivity(optimisation_report_path, sensitivity_output_path=None, output_at_input=False,
+                          performance_threshold=0):
     """
     This function loads in the optimisation report CSV file and assesses the correlation between parameters and performance.
     It then saves the results to a new CSV file.
@@ -1616,15 +2351,16 @@ def parameter_sensitivity(optimisation_report_path, sensitivity_output_path=None
     """
 
     # Load in the optimisation report:
-    report = pd.read_csv(optimisation_report_path, index_col = [0])
+    report = pd.read_csv(optimisation_report_path, index_col=[0])
 
-    report = report.loc[report['Flow_NSE']>0]
+    report = report.loc[report['Flow_NSE'] > 0]
 
     # Get a list of all the column names:
     column_names = report.columns.tolist()
 
     # Separate the parameter columns and performance columns:
-    performance_columns = [c for c in column_names if 'nse' in c.lower() or 'KGE' in c.lower() or 'rmse' in c.lower() or 'pearsons' in c.lower()]
+    performance_columns = [c for c in column_names if
+                           'nse' in c.lower() or 'KGE' in c.lower() or 'rmse' in c.lower() or 'pearsons' in c.lower()]
     parameter_columns = [c for c in column_names if c not in performance_columns]
 
     # Build a list of results, then create the DataFrame at the end:
@@ -1636,7 +2372,7 @@ def parameter_sensitivity(optimisation_report_path, sensitivity_output_path=None
 
             # For NSE and KGE, only use values where the performance is > performance_threshold (this gives a more useful correlation statistic):
             if 'nse' in perf.lower() or 'kge' in perf.lower():
-                report_calc = report[report[perf]>performance_threshold]
+                report_calc = report[report[perf] > performance_threshold]
             else:
                 report_calc = report
 
@@ -1676,9 +2412,9 @@ def parameter_sensitivity(optimisation_report_path, sensitivity_output_path=None
                                  'Poly_P_Value': poly_p_value})
 
     # Create the DataFrame from the list of dictionaries:
-    sensitivity_results = pd.DataFrame(results_list, columns=['Parameter', 'Performance_Metric', 
-                                                              'Linear_Correlation', 'Linear_P_Value', 
-                                                              'Log_Correlation', 'Log_P_Value', 
+    sensitivity_results = pd.DataFrame(results_list, columns=['Parameter', 'Performance_Metric',
+                                                              'Linear_Correlation', 'Linear_P_Value',
+                                                              'Log_Correlation', 'Log_P_Value',
                                                               'Poly_Correlation', 'Poly_P_Value'])
 
     # Round the values to 2 decimal places:
@@ -1693,8 +2429,63 @@ def parameter_sensitivity(optimisation_report_path, sensitivity_output_path=None
     if sensitivity_output_path is not None:
         sensitivity_results.to_csv(sensitivity_output_path, index=False)
     elif output_at_input:
-        sensitivity_output_path = os.path.join(os.path.dirname(optimisation_report_path), 'Parameter_Sensitivity_Analysis.csv')
+        sensitivity_output_path = os.path.join(os.path.dirname(optimisation_report_path),
+                                               'Parameter_Sensitivity_Analysis.csv')
         sensitivity_results.to_csv(sensitivity_output_path, index=False)
 
     return sensitivity_results
 
+
+def Deepen_soil_columns(input_library_file, output_library_file):
+    """
+    We need to make the groundwater deeper for some models.
+    This takes makes any soil depth greater than 20 and converts is to 50.
+    This is bad code. Fix it before you use it again (check that the layer is the base layer, rather
+        than just checking depths.
+    """
+
+    # Open the library file:
+    with open(input_library_file, "r") as lib_in, open(output_library_file, "w") as lib_out:
+        # Run through each line:
+        for line in lib_in:
+            # If the line contains soil details...
+            if line.strip().startswith("<SoilDetail>") and line.strip().endswith("</SoilDetail>"):
+                # extract the numbers between the tags...
+                content = line.strip()[12:-13]  # removes <SoilDetail> and </SoilDetail>
+                # split it into its parts...
+                parts = content.split(",")
+                # if it has the right number of parts...
+                if len(parts) == 4:
+                    try:
+                        # change layers deeper than 20m to 50m
+                        if float(parts[3]) > 20:
+                            parts[3] = "50.0"
+                    except ValueError:
+                        pass  # If not a number, leave as is
+                    new_content = ",".join(parts)
+                    line = f"<SoilDetail>{new_content}</SoilDetail>\n"
+            lib_out.write(line)
+
+
+def merge_report_and_tracker(report_path, tracker_path):
+    df_report = pd.read_csv(report_path, index_col=[0])  # 'Iteration'
+    df_tracker = pd.read_csv(tracker_path, index_col=[0])  # 'Trial Number' 
+
+    df_report.columns = [c.strip() for c in df_report.columns]
+    df_tracker.columns = [c.strip() for c in df_tracker.columns]
+
+    return df_report.merge(df_tracker, how='left', left_index=True, right_index=True)
+
+
+def find_best_trial(trial_results, ranking_columns=['Flow NSE (validation)', 'Flow NSE (calibration)']):
+    """
+    :param trial_results: DataFrame of a merged optimisation report and tracker
+    :param ranking_columns: list of column names in the trial_results that contains which columns the data should be ordered by. 
+                            Order should be of increasing importance (probably validation then calibration).
+    :return: a string of the best trial number that can be used to find the appropriate output/library files.
+             also the sorted dataframe. 
+    """
+
+    df = trial_results.sort_values(by=ranking_columns, ascending=False)
+
+    return str(df.index[0]), df
