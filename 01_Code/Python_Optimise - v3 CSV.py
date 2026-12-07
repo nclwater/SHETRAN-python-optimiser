@@ -20,20 +20,15 @@ Bare in mind that this only calibrates the models based on the calibration perio
 
 
 TODO --- Fixes ---
-    -
 
 TODO --- Planned Development Steps ---
     - Perfect the groundwater calibration
-        > Change BFB so that it only affects cells with groundwater flow and so that it reflects K.
     - Do a multi objective surface water calibration using NSE and LogNSE (or KGE).
         > This is to ensure all flow periods are modelled well and that the 'best' simulation is more easily identified.
     - Build in the option to calibrate against multiple boreholes.
     - Check the KGE level calibration is working or whether you need to use RMSE to get the approximate level correct.
     - See whether it works well on the 3D geology and superficial deposits, then ask for new BGS data.
     - Fix the issue with Pearson's R - add it back in and test - think it is problem with NAs.
-    - Update the Baseflow boundary - change it from affecting the whole simulation to just the groundwater cells.
-        > Change it so that it reads the grid from the VSD file not FRD
-        > Apply it only to the desired column types (in the VSD or soil/library files).
 
 TODO --- Simulations ---
     - Analyse the results from 1001 to improve optimisation.
@@ -48,6 +43,9 @@ TODO --- Simulations ---
         > (5) 23006 (Nearby, bigger)
         > (?) 24003 (Nearby, bigger)
         > (?) 23007 (Nearby, bigger)
+    - Consider
+        > Can you autocalibrate using different GW gauges in the same catchment and see whether some gauges are more
+          effective than others (i.e. near a river works well because its more sensitive (perhaps).
 
 
 TODO --- Improvements ---
@@ -57,7 +55,6 @@ TODO --- Improvements ---
     - Consider changing initial starting water depth.
     - Consider making a targeted optimiser where the mass balance affects the A/P or the baseflow boundary.
     - Make multi-objective optimisation: https://stackoverflow.com/questions/69071684/how-to-optimize-for-multiple-metrics-in-optuna
-        - You can use 'directions', to change multi objective directions.
     - Improve visualisation after optimisation: https://www.kaggle.com/code/bextuychiev/no-bs-guide-to-hyperparameter-tuning-with-optuna
     - Find out whether you can output the study object for further investigation / future improvements.
     - Set it so that calibration and validation periods can be taken from the CSV.
@@ -66,14 +63,17 @@ TODO --- Improvements ---
     - Can you do some cluster analysis on the results?
     - Consider changing KGE to its components and a multi objective optimisation.
     - Consider some kind of use of parameter sensitivity and performance to establish which is the dominant parameter to calibrate and trust/use.
-    - Build a kill switch for simulations that overrun so that even if they break optimised parameters are returned.
     - Consider adding default calibration parameters from Younger or similar.
     - Change the delay_simulation_start application so that it is applied once at the start of the optimisation.
     - If the Groundwater Level is stationary then its objective functions will not be returned.
     - Split the Calibration data into flow section and GW section.
-    - Now that the GW is output to a file, you could remove it from the H5 file.
     - Should you base the 'best' run on the flow quantiles or something other than just the objective functions?
     - Consider whether you can botch the water contents (i.e. does their absolute value matter or just relative?)
+    - Move a lot of the content at the start of this script into the main function so that the tables can be passed to the function, rather than used initially and then assumed later on.
+    - Move the blade / software bits that are specific to the Ncl setup to outside of the function so that others can use this more easily.
+    - Make sure it is clear to the user how the parameter space will be sampled.
+        E.g. 0.0001-100 should be 0.0001, 0.001, 0.01, 0.1, 1, 10, 100 not, 1, 20, 40, 60, 80, 100.
+
 """
 
 # --- IMPORT PACKAGES ---
@@ -104,7 +104,7 @@ Blade_Cores = 27
 number_of_trials = 1000
 
 # Set a path to the folder containing the simulation to be optimised (also where the optimised simulation will be saved)
-Uncalibrated_Simulation_Folder = os.path.join(root, '02 - 42027 APM pycal')
+Uncalibrated_Simulation_Folder = os.path.join(root, '02 - 42027 APM pycal - SW (with GW output)')
 # Uncalibrated_Simulation_Folder = root + 'SHETRAN_GB_PyCal_GW - 43018/'
 
 # Path to build optimised simulation:
@@ -124,7 +124,7 @@ Uncalibrated_LibraryFile_Name = f'{simulation_name}_LibraryFile.xml'
 # Set the file path to the CSV containing the optimisation parameters:
 optimisation_parameter_path = os.path.join(Uncalibrated_Simulation_Folder, f'{simulation_name}_Optimise_Parameters.csv')
 
-# Get the location of the SHETRAN executables. This depends on whether you're running on your laptop or Blade 1:
+# Get the location of the SHETRAN executables. This depends on whether you're running on your laptop or Blade:
 blade = True if 'CEG-B0' in os.environ['COMPUTERNAME'] else False
 # software = 'C:/ProgramData/Water_Blade_Programs/BenSmith/SHETRAN_snow_4.5.2/' if blade else "O:/03_SHETRAN_snow_4.5.2/"
 software = 'C:/ProgramData/Water_Blade_Programs/BenSmith/SHETRAN_snow_4.5.2/' if blade else "C:/BenSmith/Shetran-Model_EasySetup-Snow/"
@@ -154,13 +154,12 @@ Date_Flow_Val_End = data_params.loc[data_params.iloc[:, 0] == 'Flow Data', 'Vali
 
 # --- LOAD IN THE RECORDED GROUNDWATER LEVEL DATA ---
 level_file_name = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'File Name'].values[0]
-# TODO: add another check below that also assesses whether Level is used in the optimisation, so that file names can be
-#  included without actually being used.
+GW_element = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]
 
 # If the groundwater level calibration is being used then load in the rest of the relevant parameters:
 if len(level_file_name) > 0:
     # load in the element number to calibrate against:
-    GW_element = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]
+    # GW_element = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration Element Number'].values[0]
     GW_datum_adjuster = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'GW_Datum_Adjuster'].values[0]
 
     # load in the groundwater timeseries:
@@ -175,6 +174,9 @@ if len(level_file_name) > 0:
     # Load in the calibration/validation dates:
     Date_Level_Cal_Start = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration_Start_Date'].values[0]
     Date_Level_Cal_End = data_params.loc[data_params.iloc[:, 0] == 'Level Data', 'Calibration_End_Date'].values[0]
+else:
+    Date_Level_Cal_Start = ''
+    Date_Level_Cal_End = ''
 
 # --- LOAD IN THE BASEFLOW DATA TABLE ---
 baseflow_table = find_table_from_list(tables, 'Base')
@@ -192,8 +194,8 @@ for i in range(len(objective_params.iloc[:, 0])):
 
 # --- CHECK DATES MAKE SENSE --- These will be used to crop the simulation (and specify calibration/validation periods)
 # Get the earliest and latest dates - these will be used to crop the simulation around the optimisation period:
-date_list = [Date_Flow_Cal_Start, Date_Flow_Cal_End, Date_Flow_Val_Start,
-             Date_Flow_Val_End, Date_Level_Cal_Start, Date_Level_Cal_End]
+date_list = [d for d in [Date_Flow_Cal_Start, Date_Flow_Cal_End, Date_Flow_Val_Start,
+             Date_Flow_Val_End, Date_Level_Cal_Start, Date_Level_Cal_End] if len(d) == 10]  # Only incl. if provided
 min_date = min(date_list)
 max_date = max(date_list)
 
@@ -246,7 +248,8 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     #   The default is often 0, which can be a bit unstable or take longer for the groundwater to equilibrialise.
     edit_xml_variable(new_library_file, 'InitialConditions', '10')
 
-    # Determine whether you are going to optimise level and/or flow:
+    # Determine whether you are going to optimise level (obj functions or element no present) and/or flow:
+    # edit_level = True if len(GW_element) > 0 else False
     optimise_level = True if len([True for y in [x.lower() for x in obj_function_names] if 'level' in y]) > 0 else False
     optimise_flow = True if len([True for y in [x.lower() for x in obj_function_names] if 'flow' in y]) > 0 else False
 
@@ -261,9 +264,10 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     # Loop through the parameter groups (soils/vegetation) and change the parameters accordingly
     for parameter_key, details in parameter_details.items():
 
-        # If only calibrating for groundwater, do not edit the vegetation parameters:
-        if (not optimise_flow) & optimise_level & (parameter_key == 'Veg'):
-            continue
+        # # If only calibrating for groundwater, do not edit the vegetation parameters:
+        # (removed as I think we may want to calibrate the vegetation regardless)
+        # if (not optimise_flow) & optimise_level & (parameter_key == 'Veg'):
+        #     continue
 
         # Extract the parameter details for the current group:
         parameter_table = find_table_from_list(tables, parameter_key)
@@ -279,9 +283,10 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
         # Iterate through the parameters in the CSV file that require changing (SoilProperties or VegetationDetails) :
         for parameter_ID in param_ID_col.unique():
 
-            # Skip parameter if: optimising levels not flows &  soil is listed in .csv under 'Soil Numbers to Optimise'.
-            if (not optimise_flow) & optimise_level & (parameter_ID not in baseflow_soils):
-                continue
+            # # Skip parameter if: optimising levels not flows &  soil is listed in .csv under 'Soil Numbers to Optimise'.
+            # Removed as I don't think this is needed.
+            # if (not optimise_flow) & optimise_level & (parameter_ID not in baseflow_soils):
+            #     continue
 
             # Get the original library file line:
             library_text_line = [line for line in library_file_text if line.startswith(f'<{param_XMLname}>{parameter_ID},')][0]
@@ -348,27 +353,29 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
     # clear_level_outputs = not optimise_level
     clean_visualisation_plan(f"{simulation_folder}input_{simulation_name}_visualisation_plan.txt")  # clear_level=clear_level_outputs
 
-    # --- ADD BASEFLOW BOUNDARY ---
-    if optimise_level:
-
-        # Setup a groundwater output to calibrate against:
+    # --- WRITE GROUNDWATER IF ELEMENT NUMBER IS GIVEN ---
+    # Set up a groundwater output to calibrate against or check/visualise (if level objective functions are false):
+    if len(GW_element) > 0:
         add_groundwater_output_to_rundata(
             element_numbers=GW_element,
             groundwater_points_filepath=os.path.join(simulation_folder, 'input_GW_element_numbers.txt'),
             rundata_filepath=os.path.join(simulation_folder, get_rundata_name_from_LibraryFile(new_library_file)))
 
-
+    # --- ADD BASEFLOW BOUNDARY ---
+    bfb_lower = baseflow_table[baseflow_table['Upper or Lower Bound'] == 'Lower']['Flow (mm/day)'].values[0]
+    # If there is a base flow value provided that is not 0 or one of the 'blank' characters.
+    if (len(bfb_lower) > 0) and (bfb_lower not in ['-', '0', '-9999', '-999']):
         # Create a baseflow parameter:
         base_flow_parameter = set_trial_parameters(
             name="base_flow_boundary",  # mm/day, converted later to cumecs)
-            lower=baseflow_table[baseflow_table['Upper or Lower Bound'] == 'Lower']['Flow (mm/day)'].values[0],
+            lower=bfb_lower,
             upper=baseflow_table[baseflow_table['Upper or Lower Bound'] == 'Upper']['Flow (mm/day)'].values[0],
             original_value='0',
             trial=trial)
 
         # Add the baseflow parameter to the simulation:
         # Troubleshooting: both dates must be yyyy/mm/dd.
-        if base_flow_parameter != '0':
+        if base_flow_parameter != 0:  # Changed from string to float as the value returned should be a float.
             bfb_add_SHETRAN_baseflow_boundary(
                 vsdfilepath=f"{simulation_folder}input_{simulation_name}_vsd.txt",
                 # frdfilepath=f"{simulation_folder}input_{simulation_name}_vsd.txt",
@@ -416,43 +423,42 @@ def objective_SHETRAN_MultiObjecive(trial: optuna.Trial,
                 f_NSE_val = pval['NSE'][0]
                 f_KGE_val = pval["KGE"][0]
 
-            # --- GROUNDWATER LEVEL
-            if optimise_level:
-                # Load in the simulated groundwater level:
-                if len(level_file_name) > 0:
+            # --- GROUNDWATER LEVEL - Calculate if possible, only use is desired.
+            # If all of the components are there to do a GW comparison then do this:
+            if (len(level_file_name) > 0) and (len(GW_element) > 0) and (len(Date_Level_Cal_Start) > 0) and (len(Date_Level_Cal_End) > 0):
 
-                    # Load in the SHETRAN generated groundwater level output (from watertable element):
-                    gwl = sf.load_shetran_regular_groundater_level(
-                        f'{simulation_folder}output_WaterTable_Element{GW_element}.txt',
-                        st=Optimisation_simulation_start_date)
+                # Load in the SHETRAN generated groundwater level output (from watertable element):
+                gwl = sf.load_shetran_regular_groundater_level(
+                    f'{simulation_folder}output_WaterTable_Element{GW_element}.txt',
+                    st=Optimisation_simulation_start_date)
 
-                    # Calculate the RMSE using the raw timeseries data:
+                # Calculate the RMSE using the raw timeseries data:
 
-                    # Method 1 - raw datasets
-                    return_merged_gw_levels = True
-                    Level_obj = sf.obj_functions(recorded_timeseries=target_level, simulated_timeseries=gwl,
-                                                 period=[Date_Level_Cal_Start, Date_Level_Cal_End], return_flows=return_merged_gw_levels)
+                # Method 1 - raw datasets
+                return_merged_gw_levels = True
+                Level_obj = sf.obj_functions(recorded_timeseries=target_level, simulated_timeseries=gwl,
+                                             period=[Date_Level_Cal_Start, Date_Level_Cal_End], return_flows=return_merged_gw_levels)
 
-                    # # Method 2 - normalised against themselves:
-                    # Level_obj = obj_functions(recorded_discharge=min_max_normalise_levels(target_level.loc[d1:d2]),
-                    #                     simulated_discharge=min_max_normalise_levels(gwl.loc[d1:d2]),
-                    #                     period=[d1, d2], return_flows=True)
+                # # Method 2 - normalised against themselves:
+                # Level_obj = obj_functions(recorded_discharge=min_max_normalise_levels(target_level.loc[d1:d2]),
+                #                     simulated_discharge=min_max_normalise_levels(gwl.loc[d1:d2]),
+                #                     period=[d1, d2], return_flows=True)
 
-                    # # Method 3 - normalised against the target flow:
-                    # Level_obj = obj_functions(
-                    #     recorded_discharge=min_max_normalise_levels(target_level.loc[d1:d2]),
-                    #     simulated_discharge=min_max_normalise_levels_on_other(gwl.loc[d1:d2], target_level.loc[d1:d2]),
-                    #     period=[d1, d2], return_flows=True)
+                # # Method 3 - normalised against the target flow:
+                # Level_obj = obj_functions(
+                #     recorded_discharge=min_max_normalise_levels(target_level.loc[d1:d2]),
+                #     simulated_discharge=min_max_normalise_levels_on_other(gwl.loc[d1:d2], target_level.loc[d1:d2]),
+                #     period=[d1, d2], return_flows=True)
 
-                    RMSE = Level_obj["RMSE"][0]
-                    PSC = -999  # Level_obj['Pearsonsr'][0]
-                    l_KGE_cal = Level_obj['KGE'][0]
+                RMSE = Level_obj["RMSE"][0]
+                PSC = -999  # Level_obj['Pearsonsr'][0]
+                l_KGE_cal = Level_obj['KGE'][0]
 
-                    # If desired, save a csv of the merged (recorded/simulated) groundwater levels:
-                    if return_merged_gw_levels:
-                        Level_obj['Flows'].to_csv(
-                            os.path.join(Optimisation_output_folder,
-                                         f'{simulation_name}_Merged_GW_levels_No{str(counter)}.csv'))
+                # If desired, save a csv of the merged (recorded/simulated) groundwater levels:
+                if return_merged_gw_levels:
+                    Level_obj['Flows'].to_csv(
+                        os.path.join(Optimisation_output_folder,
+                                     f'{simulation_name}_Merged_GW_levels_No{str(counter)}.csv'))
 
         else:
             f_NSE_cal, f_KGE_cal, f_NSE_val, f_KGE_val, RMSE, PSC, l_KGE_cal = -100, -100, -100, -100, -100, -100, -100
